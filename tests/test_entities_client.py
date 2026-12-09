@@ -170,11 +170,26 @@ class TestListServiceLevels:
             items=[{"guid": "sli1", "name": "Availability SLI", "tags": []}], total_count=1
         )
         client._base.query_nrql.return_value = _nrql_response(
-            [{"entity.guid": "sli1", "entity.name": "Availability SLI", "good": 99, "valid": 100, "bad": 1}]
+            [{"sli.guid": "sli1", "good": 99.0, "valid": 100.0, "bad": 0.0, "goodSamples": 12}]
         )
         slis = await client.list_service_levels("1234567")
         assert len(slis) == 1
         assert slis[0]["sliCompliance"] == 99.0
+        nrql = client._base.query_nrql.await_args.args[1]
+        assert "FACET sli.guid" in nrql
+        assert "entity.type" not in nrql
+
+    async def test_bad_event_sli_compliance(self):
+        client = _make_client()
+        client._base.paginate_graphql.return_value = PaginatedResult(items=[{"guid": "sli1"}, {"guid": "sli2"}])
+        client._base.query_nrql.return_value = _nrql_response(
+            [
+                {"sli.guid": "sli1", "good": 0.0, "valid": 1000.0, "bad": 25.0, "goodSamples": 0},
+                {"sli.guid": "sli2", "good": 0.0, "valid": 0.0, "bad": 0.0, "goodSamples": 0},
+            ]
+        )
+        slis = await client.list_service_levels("1234567")
+        assert [s["sliCompliance"] for s in slis] == [97.5, None]
 
     async def test_empty_results(self):
         client = _make_client()

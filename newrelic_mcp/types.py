@@ -47,3 +47,4 @@ class PaginatedResult:
 
     items: list[dict[str, Any]] = field(default_factory=list)
     total_count: int | None = None
+    truncated: bool = False

@@ -96,6 +96,21 @@ class TestQueryNrql:
         assert "variables" in payload
         assert payload["variables"]["accountId"] == 1234567
         assert payload["variables"]["nrqlQuery"] == "SELECT count(*) FROM Transaction"
+        assert payload["variables"]["timeout"] == 60
+        assert "timeout: $timeout" in payload["query"]
+        assert "metadata { messages }" in payload["query"]
+
+    async def test_http_timeout_outlasts_nrdb_timeout(self):
+        client = BaseNewRelicClient(_make_config(timeout=30))
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"data": {"actor": {"account": {"nrql": {"results": []}}}}}
+        mock_response.raise_for_status = MagicMock()
+        client._http_client.post = AsyncMock(return_value=mock_response)
+
+        await client.query_nrql("1234567", "SELECT count(*) FROM Transaction", timeout=120)
+
+        assert client._http_client.post.call_args.kwargs["timeout"] == 130
+        assert client._http_client.post.call_args.kwargs["json"]["variables"]["timeout"] == 120
 
 
 class TestExecuteGraphql:
@@ -189,6 +204,9 @@ class TestGetEntity:
         result = await client.get_entity("abc123")
         assert result["name"] == "My App"
         assert result["domain"] == "APM"
+        query = client._http_client.post.call_args.kwargs["json"]["query"]
+        for field in ["goldenMetrics", "recentAlertViolations", "relatedEntities"]:
+            assert field in query
 
     async def test_entity_not_found_returns_api_error(self):
         from newrelic_mcp.types import ApiError
@@ -219,7 +237,24 @@ class TestExecuteHttpRequestErrorHints:
         mock_response.raise_for_status = MagicMock()
         client._http_client.post = AsyncMock(return_value=mock_response)
 
-        with pytest.raises(ValueError, match="shorter time range"):
+        with pytest.raises(ValueError, match="Raise `timeout`"):
+            await client._execute_http_request({"query": "test"})
+
+    async def test_nrql_server_error_suggests_retry_not_syntax(self):
+        client = BaseNewRelicClient(_make_config())
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "errors": [
+                {
+                    "message": "An error occurred resolving this field",
+                    "extensions": {"errorClass": "SERVER_ERROR", "errorCode": "NRDB:1107005"},
+                }
+            ]
+        }
+        mock_response.raise_for_status = MagicMock()
+        client._http_client.post = AsyncMock(return_value=mock_response)
+
+        with pytest.raises(ValueError, match="Retry, or use a shorter time range"):
             await client._execute_http_request({"query": "test"})
 
     async def test_nrql_syntax_error_includes_hint(self):
@@ -228,15 +263,15 @@ class TestExecuteHttpRequestErrorHints:
         mock_response.json.return_value = {
             "errors": [
                 {
-                    "message": "An error occurred",
-                    "extensions": {"errorClass": "SERVER_ERROR", "errorCode": "NRDB:1107005"},
+                    "message": "NRQL Syntax Error: Error at line 1 position 16",
+                    "extensions": {"errorClass": "INVALID_INPUT", "errorCode": "NRDB:1102004"},
                 }
             ]
         }
         mock_response.raise_for_status = MagicMock()
         client._http_client.post = AsyncMock(return_value=mock_response)
 
-        with pytest.raises(ValueError, match="uniqueCount"):
+        with pytest.raises(ValueError, match="Invalid NRQL"):
             await client._execute_http_request({"query": "test"})
 
     async def test_unknown_error_code_no_hint(self):
@@ -321,6 +356,26 @@ class TestRetry:
         assert result == {"data": {"ok": True}}
         assert recorded_sleeps == [0.5]
 
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    async def test_mutation_gateway_error_not_retried(self, recorded_sleeps, status):
+        client = BaseNewRelicClient(_make_config())
+        client._http_client.post = AsyncMock(side_effect=[_http_response(status), _http_response(200)])
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await client._execute_http_request({"query": "\n  mutation { alertsPolicyCreate { id } }"})
+
+        assert client._http_client.post.call_count == 1
+        assert recorded_sleeps == []
+
+    async def test_mutation_rate_limit_retried(self, recorded_sleeps):
+        client = BaseNewRelicClient(_make_config())
+        client._http_client.post = AsyncMock(side_effect=[_http_response(429), _http_response(200)])
+
+        await client._execute_http_request({"query": "mutation { alertsPolicyCreate { id } }"})
+
+        assert client._http_client.post.call_count == 2
+        assert recorded_sleeps == [0.5]
+
     async def test_non_retryable_status_not_retried(self, recorded_sleeps):
         client = BaseNewRelicClient(_make_config())
         client._http_client.post = AsyncMock(return_value=_http_response(401))
@@ -342,6 +397,25 @@ class TestTimeout:
 
 
 class TestPaginateGraphql:
+    @staticmethod
+    def _page(cursor: str | None) -> dict:
+        return {"data": {"page": {"entities": [{"name": "x"}], "nextCursor": cursor}}}
+
+    async def test_page_cap_marks_result_truncated(self):
+        client = BaseNewRelicClient(_make_config())
+        client.execute_graphql = AsyncMock(return_value=self._page("more"))
+        result = await client.paginate_graphql("q", {}, ["data", "page"], "entities", max_pages=2)
+        assert len(result.items) == 2
+        assert result.truncated is True
+
+    async def test_last_page_or_limit_is_not_truncated(self):
+        client = BaseNewRelicClient(_make_config())
+        client.execute_graphql = AsyncMock(side_effect=[self._page("more"), self._page(None)])
+        assert (await client.paginate_graphql("q", {}, ["data", "page"], "entities")).truncated is False
+        client.execute_graphql = AsyncMock(return_value=self._page("more"))
+        limited = await client.paginate_graphql("q", {}, ["data", "page"], "entities", limit=1)
+        assert limited.truncated is False
+
     async def test_single_page(self):
         client = BaseNewRelicClient(_make_config())
         mock_response = MagicMock()

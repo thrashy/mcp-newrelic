@@ -15,6 +15,17 @@ from .base_client import BaseNewRelicClient
 logger = logging.getLogger(__name__)
 
 
+def _sli_compliance(row: dict[str, Any]) -> float | None:
+    """Percent of valid events that were good, from an SLI defined by good events or by bad events."""
+    valid = row.get("valid") or 0
+    if valid <= 0:
+        return None
+    # ponytail: an SLI with no good or bad samples in the window is read as bad-based (100%); a good-based SLI
+    # with zero good events looks the same. Read the SLI's events definition if that ambiguity matters.
+    good = row["good"] if row.get("goodSamples") else valid - (row.get("bad") or 0)
+    return round(min(good / valid * 100, 100.0), 2)
+
+
 class EntitiesClient:
     """Client for New Relic entity, tagging, service level, and synthetics APIs"""
 
@@ -221,22 +232,14 @@ class EntitiesClient:
             if all_entities:
                 nrql_result = await self._base.query_nrql(
                     account_id,
-                    "SELECT latest(`newrelic.sli.good`) as good, latest(`newrelic.sli.valid`) as valid, "
-                    "latest(`newrelic.sli.bad`) as bad "
-                    "FROM Metric WHERE entity.type = 'SERVICE_LEVEL' "
-                    "FACET entity.guid, entity.name SINCE 1 hour ago LIMIT 200",
+                    "SELECT sum(newrelic.sli.valid) AS valid, sum(newrelic.sli.good) AS good, "
+                    "sum(newrelic.sli.bad) AS bad, count(newrelic.sli.good) AS goodSamples "
+                    "FROM Metric WHERE sli.guid IS NOT NULL FACET sli.guid SINCE 1 hour ago LIMIT MAX",
                 )
-                sli_rows = extract_nrql_results(nrql_result)
-                sli_by_guid = {r.get("entity.guid"): r for r in sli_rows if r.get("entity.guid")}
-                enriched = []
-                for e in all_entities:
-                    sli_data = sli_by_guid.get(e.get("guid"), {})
-                    compliance = None
-                    if sli_data:
-                        good = sli_data.get("good", 0) or 0
-                        valid = sli_data.get("valid", 0) or 0
-                        compliance = round((good / valid * 100), 2) if valid > 0 else None
-                    enriched.append({**e, "sliCompliance": compliance})
+                sli_by_guid = {r.get("sli.guid"): r for r in extract_nrql_results(nrql_result)}
+                enriched = [
+                    {**e, "sliCompliance": _sli_compliance(sli_by_guid.get(e.get("guid")) or {})} for e in all_entities
+                ]
                 all_entities = enriched
 
             return all_entities

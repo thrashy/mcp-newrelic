@@ -9,9 +9,10 @@ from newrelic_mcp.handlers.strategies.monitoring import (
     DeploymentsHandler,
     IncidentsHandler,
     InfrastructureHandler,
+    NotificationsHandler,
     QueryNRQLHandler,
 )
-from newrelic_mcp.types import ApiError, ToolError
+from newrelic_mcp.types import ApiError, PaginatedResult, ToolError
 from newrelic_mcp.validators import ValidationError
 
 
@@ -25,6 +26,24 @@ class TestQueryNRQLHandler:
         assert len(result) == 1
         assert "NRQL Query Results" in result[0].text
         mock_client.query_nrql.assert_called_once()
+
+    async def test_passes_timeout_and_surfaces_nrdb_messages(self, mock_client, config):
+        mock_client.query_nrql.return_value = {
+            "data": {"actor": {"account": {"nrql": {"results": [], "metadata": {"messages": ["Results truncated"]}}}}}
+        }
+        handler = QueryNRQLHandler(mock_client, config)
+
+        result = await handler.handle({"query": "SELECT count(*) FROM Transaction", "timeout": 90}, "1234567")
+
+        assert mock_client.query_nrql.call_args.args == ("1234567", "SELECT count(*) FROM Transaction", 90)
+        assert "NRDB messages:\n- Results truncated" in result[0].text
+
+    @pytest.mark.parametrize("timeout", [4, 121, "60", True])
+    async def test_out_of_range_timeout_rejected(self, mock_client, config, timeout):
+        handler = QueryNRQLHandler(mock_client, config)
+        with pytest.raises(ValidationError):
+            await handler.handle({"query": "SELECT count(*) FROM Transaction", "timeout": timeout}, "1234567")
+        mock_client.query_nrql.assert_not_called()
 
     async def test_invalid_query_returns_error(self, mock_client, config):
         handler = QueryNRQLHandler(mock_client, config)
@@ -103,19 +122,42 @@ class TestAppErrorsHandler:
 
 class TestIncidentsHandler:
     async def test_no_incidents_returns_message(self, mock_client, config):
-        mock_client.monitoring.get_recent_incidents.return_value = []
+        mock_client.monitoring.get_recent_incidents.return_value = PaginatedResult(items=[], total_count=0)
         handler = IncidentsHandler(mock_client, config)
         result = await handler.handle({"hours": 24}, "1234567")
         assert "No incidents" in result[0].text
 
-    async def test_incidents_listed(self, mock_client, config):
-        mock_client.monitoring.get_recent_incidents.return_value = [
-            {"title": "CPU spike", "state": "ACTIVATED", "timestamp": "2026-01-01T00:00:00Z"},
-        ]
+    async def test_error_is_raised_not_reported_as_empty(self, mock_client, config):
+        mock_client.monitoring.get_recent_incidents.return_value = ApiError("NRDB timeout")
         handler = IncidentsHandler(mock_client, config)
-        result = await handler.handle({"hours": 24}, "1234567")
-        assert "CPU spike" in result[0].text
-        assert "ACTIVATED" in result[0].text
+        with pytest.raises(ToolError, match="NRDB timeout"):
+            await handler.handle({"hours": 24}, "1234567")
+
+    async def test_incident_fields_and_truncation_note(self, mock_client, config):
+        mock_client.monitoring.get_recent_incidents.return_value = PaginatedResult(
+            items=[
+                {
+                    "incidentId": "abc",
+                    "title": "CPU spike",
+                    "state": "close",
+                    "priority": "critical",
+                    "entityName": "web",
+                    "conditionName": "High CPU",
+                    "conditionId": 42,
+                    "policyName": "Infra",
+                    "muted": True,
+                    "closeCause": "EVALUATOR",
+                    "durationSeconds": 600,
+                    "incidentLink": "https://example/incident/abc",
+                }
+            ],
+            total_count=4621,
+        )
+        handler = IncidentsHandler(mock_client, config)
+        text = (await handler.handle({"hours": 24}, "1234567"))[0].text
+        assert text.startswith("Showing the 1 most recent of 4621 incidents")
+        for expected in ["abc", "High CPU (42)", "Infra", "Muted: True", "EVALUATOR after 600s", "/incident/abc"]:
+            assert expected in text
 
 
 class TestInfrastructureHandler:
@@ -137,39 +179,20 @@ class TestInfrastructureHandler:
 
 class TestAlertViolationsHandler:
     async def test_no_violations(self, mock_client, config):
-        mock_client.monitoring.get_alert_violations.return_value = []
+        mock_client.monitoring.get_alert_violations.return_value = PaginatedResult(items=[], total_count=0)
         handler = AlertViolationsHandler(mock_client, config)
         result = await handler.handle({"hours": 24}, "1234567")
-        assert "No alert violations" in result[0].text
+        assert "No open incidents" in result[0].text
 
     async def test_violations_listed(self, mock_client, config):
-        mock_client.monitoring.get_alert_violations.return_value = [
-            {"title": "High CPU", "state": "ACTIVATED", "timestamp": "t1", "priority": "CRITICAL"}
-        ]
+        mock_client.monitoring.get_alert_violations.return_value = PaginatedResult(
+            items=[{"title": "High CPU", "state": "open", "priority": "critical"}], total_count=1
+        )
         handler = AlertViolationsHandler(mock_client, config)
         result = await handler.handle({}, "1234567")
         assert "High CPU" in result[0].text
-        assert "CRITICAL" in result[0].text
-
-
-class TestIncidentsFormatting:
-    async def test_uses_event_and_priority(self, mock_client, config):
-        mock_client.monitoring.get_recent_incidents.return_value = [
-            {
-                "title": "P99 Latency",
-                "event": "open",
-                "priority": "critical",
-                "entity.name": "example-api_prod",
-                "timestamp": 1700000000000,
-            }
-        ]
-        handler = IncidentsHandler(mock_client, config)
-        result = await handler.handle({"app_name": "example-api_prod"}, "1234567")
-        text = result[0].text
-        assert "open" in text
-        assert "critical" in text
-        assert "example-api_prod" in text
-        assert "State: Unknown" not in text
+        assert "critical" in result[0].text
+        assert "Showing" not in result[0].text
 
 
 class TestDeploymentsHandler:
@@ -206,3 +229,61 @@ class TestDeploymentsHandler:
         assert "origin/prod-release" in result[0].text
         assert "thrashy" in result[0].text
         assert "Unknown App" not in result[0].text
+
+    async def test_change_tracking_event_shows_category(self, mock_client, config):
+        mock_client.monitoring.get_deployments.return_value = [
+            {"eventType()": "ChangeTrackingEvent", "entity.name": "api", "category": "Deployment", "type": "Basic"}
+        ]
+        handler = DeploymentsHandler(mock_client, config)
+        result = await handler.handle({}, "1234567")
+        assert "Change: Deployment / Basic" in result[0].text
+
+
+class TestNotificationsHandler:
+    async def test_failed_delivery_rendered(self, mock_client, config):
+        mock_client.monitoring.get_notifications.return_value = [
+            {
+                "issueName": "P99 latency",
+                "status": "FAIL",
+                "destinationName": "BigPanda",
+                "destinationType": "WEBHOOK",
+                "workflowName": "P1 APM",
+                "trigger": "INCIDENT_CLOSED",
+            }
+        ]
+        text = (await NotificationsHandler(mock_client, config).handle({"failed_only": True}, "1"))[0].text
+        mock_client.monitoring.get_notifications.assert_called_once_with("1", 24, None, True)
+        assert "Found 1 failed notifications" in text
+        assert "FAIL via BigPanda (WEBHOOK), workflow P1 APM, trigger INCIDENT_CLOSED" in text
+
+
+class TestIncidentFormatting:
+    async def test_float_ids_and_epoch_times_are_readable_with_one_header(self, mock_client, config):
+        mock_client.monitoring.get_recent_incidents.return_value = PaginatedResult(
+            items=[
+                {
+                    "incidentId": "abc",
+                    "state": "close",
+                    "conditionName": "Throughput Drop",
+                    "conditionId": 59552212.0,
+                    "durationSeconds": 60.0,
+                    "openTime": 1796809740000.0,
+                    "lastSeen": 1796810317962.0,
+                }
+            ],
+            total_count=2,
+        )
+        text = (await IncidentsHandler(mock_client, config).handle({"hours": 24}, "1"))[0].text
+        assert "Throughput Drop (59552212)" in text
+        assert "after 60s" in text
+        assert "Opened: 2026-12-09 09:49:00 UTC" in text
+        assert "Found 1" not in text
+
+
+class TestNotificationTime:
+    async def test_timestamp_is_utc(self, mock_client, config):
+        mock_client.monitoring.get_notifications.return_value = [
+            {"issueName": "X", "status": "FAIL", "timestamp": 1796840931697}
+        ]
+        text = (await NotificationsHandler(mock_client, config).handle({}, "1"))[0].text
+        assert "Time: 2026-12-09 18:28:51 UTC" in text

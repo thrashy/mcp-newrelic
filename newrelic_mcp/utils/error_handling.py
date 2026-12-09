@@ -24,15 +24,14 @@ def handle_api_error(operation_name: str, exception: Exception) -> ApiError:
 
 
 def handle_graphql_notification_errors(create_result: dict[str, Any], operation_name: str) -> ApiError | None:
-    """Handle GraphQL notification API errors"""
-    if create_result.get("errors"):
-        errors = create_result["errors"]
-        if errors:
-            error = errors[0]
-            error_type = error.get("__typename", "Unknown")
-            error_msg = error.get("description", error.get("type", f"Error type: {error_type}"))
-            return ApiError(f"{operation_name} failed: {redact_secrets(str(error_msg))}")
-    return None
+    """Turn an AiNotifications mutation's error (or deprecated errors list) into an ApiError"""
+    error = create_result.get("error") or next(iter(create_result.get("errors") or []), None)
+    if not error:
+        return None
+    parts = [str(error[key]) for key in ("type", "description", "details") if error.get(key)]
+    parts += [f"{f.get('field')}: {f.get('message')}" for f in error.get("fields") or []]
+    parts += [f"constraint {c.get('name')} needs {c.get('dependencies')}" for c in error.get("constraints") or []]
+    return ApiError(f"{operation_name} failed: {redact_secrets('; '.join(parts) or str(error))}")
 
 
 def format_resource_error(error: ApiError, section_title: str) -> str:

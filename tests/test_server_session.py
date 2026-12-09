@@ -36,11 +36,29 @@ class TestServerSession:
             result = await session.initialize()
             assert result.server_info.name == "newrelic-mcp"
 
-    async def test_list_tools_exposes_every_tool_with_a_schema(self, server):
+    async def test_list_tools_exposes_every_tool_with_a_schema(self, config):
+        config.enable_writes = True
+        config.enable_destructive = True
+        async with connected_session(NewRelicMCPServer(config)) as session:
+            tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+            assert len(tools) == 59
+            assert all(tool.input_schema.get("type") == "object" for tool in tools.values())
+            assert tools["query_nrql"].annotations.read_only_hint is True
+            assert tools["create_alert_policy"].annotations.read_only_hint is False
+            assert tools["create_alert_policy"].annotations.destructive_hint is False
+            assert tools["delete_alert_policy"].annotations.destructive_hint is True
+
+    async def test_list_tools_hides_tools_the_config_blocks(self, server):
         async with connected_session(server) as session:
-            tools = (await session.list_tools()).tools
-            assert len(tools) == 57
-            assert all(tool.input_schema.get("type") == "object" for tool in tools)
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert "query_nrql" in names
+            assert "create_alert_policy" not in names
+
+    async def test_list_tools_honors_allow_and_deny_lists(self, config):
+        config.allowed_tools = {"query_nrql", "get_entity"}
+        config.disabled_tools = {"get_entity"}
+        async with connected_session(NewRelicMCPServer(config)) as session:
+            assert [tool.name for tool in (await session.list_tools()).tools] == ["query_nrql"]
 
     async def test_list_resources_over_the_wire(self, server):
         async with connected_session(server) as session:

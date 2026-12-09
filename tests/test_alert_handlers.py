@@ -15,6 +15,7 @@ from newrelic_mcp.handlers.strategies.alerts import (
     DeleteNotificationDestinationHandler,
     DeleteNRQLConditionHandler,
     DeleteWorkflowHandler,
+    GetAlertConditionHandler,
     ListAlertConditionsHandler,
     ListAlertPoliciesHandler,
     ListMutingRulesHandler,
@@ -83,6 +84,13 @@ class TestCreateNRQLConditionHandler:
 
 
 class TestListAlertPoliciesHandler:
+    async def test_truncated_list_says_more_exist(self, mock_client, config):
+        mock_client.alerts.get_alert_policies.return_value = PaginatedResult(
+            items=[{"id": "1", "name": "P"}], truncated=True
+        )
+        result = await ListAlertPoliciesHandler(mock_client, config).handle({}, "1234567")
+        assert "stopped at the page limit; more exist" in result[0].text
+
     async def test_no_policies(self, mock_client, config):
         mock_client.alerts.get_alert_policies.return_value = PaginatedResult(items=[])
         handler = ListAlertPoliciesHandler(mock_client, config)
@@ -119,7 +127,9 @@ class TestListAlertConditionsHandler:
         handler = ListAlertConditionsHandler(mock_client, config)
         result = await handler.handle({"policy_id": "p1"}, "1234567")
         assert "Cond A" in result[0].text
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", "p1", name=None, query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", "p1", name=None, query=None, name_like=None
+        )
 
     async def test_shows_occurrences_and_signal(self, mock_client, config):
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(
@@ -151,7 +161,9 @@ class TestListAlertConditionsHandler:
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[])
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name=None, query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name=None, query=None, name_like=None
+        )
 
 
 class TestListNotificationDestinationsHandler:
@@ -207,18 +219,29 @@ class TestListWorkflowsHandler:
                             {"attribute": "labels.policyIds", "operator": "EXACTLY_MATCHES", "values": ["7579050"]}
                         ]
                     },
-                    "destinationConfigurations": [{"name": "amlg-sonar-prod-alerts", "type": "SLACK"}],
+                    "mutingRulesHandling": "DONT_NOTIFY_FULLY_MUTED_ISSUES",
+                    "destinationsEnabled": True,
+                    "enrichmentsEnabled": False,
+                    "destinationConfigurations": [
+                        {
+                            "name": "amlg-sonar-prod-alerts",
+                            "type": "SLACK",
+                            "notificationTriggers": ["ACTIVATED", "CLOSED"],
+                        }
+                    ],
                 },
-                {"name": "Other", "id": "wf2"},
             ]
         )
         handler = ListWorkflowsHandler(mock_client, config)
         text = (await handler.handle({"name": "sonar"}, "1234567"))[0].text
+        mock_client.alerts.get_workflows.assert_called_once_with("1234567", name_like="sonar")
         assert "Found 1 workflows" in text
         assert "Enabled: True" in text
+        assert "Muted issues: DONT_NOTIFY_FULLY_MUTED_ISSUES" in text
+        assert "Enrichments disabled" in text
+        assert "Destinations disabled" not in text
         assert "labels.policyIds EXACTLY_MATCHES ['7579050']" in text
-        assert "amlg-sonar-prod-alerts (SLACK)" in text
-        assert "Other" not in text
+        assert "amlg-sonar-prod-alerts (SLACK, on ACTIVATED/CLOSED)" in text
 
 
 class TestCreateWorkflowHandler:
@@ -325,13 +348,17 @@ class TestListAlertConditionsSearchFilters:
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[], total_count=0)
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({"name": "CPU"}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name="CPU", query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name="CPU", query=None, name_like=None
+        )
 
     async def test_query_filter_passed(self, mock_client, config):
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[], total_count=0)
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({"query": "Transaction"}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name=None, query="Transaction")
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name=None, query="Transaction", name_like=None
+        )
 
 
 class TestCreateMutingRuleHandler:
@@ -348,7 +375,7 @@ class TestCreateMutingRuleHandler:
         assert "mr1" in result[0].text
         assert "WEEKLY" in result[0].text
         mock_client.alerts.create_muting_rule.assert_called_once_with(
-            "1234567", "Maintenance", None, True, "AND", conditions, None
+            "1234567", "Maintenance", None, True, "AND", conditions, None, action_on_window_ended=None
         )
 
     async def test_error_propagated(self, mock_client, config):
@@ -359,6 +386,20 @@ class TestCreateMutingRuleHandler:
 
 
 class TestListMutingRulesHandler:
+    async def test_shows_repeat_count_and_window_end_action(self, mock_client, config):
+        mock_client.alerts.get_muting_rules.return_value = PaginatedResult(
+            items=[
+                {
+                    "name": "Deploys",
+                    "schedule": {"repeat": "DAILY", "repeatCount": 3},
+                    "actionOnMutingRuleWindowEnded": "CLOSE_ISSUES_ON_INACTIVE",
+                }
+            ]
+        )
+        text = (await ListMutingRulesHandler(mock_client, config).handle({}, "1234567"))[0].text
+        assert "3 times" in text
+        assert "When the window ends: CLOSE_ISSUES_ON_INACTIVE" in text
+
     async def test_no_rules(self, mock_client, config):
         mock_client.alerts.get_muting_rules.return_value = PaginatedResult(items=[])
         handler = ListMutingRulesHandler(mock_client, config)
@@ -432,6 +473,7 @@ class TestUpdateMutingRuleHandler:
             condition_operator=None,
             conditions=None,
             schedule=None,
+            action_on_window_ended=None,
         )
 
     async def test_error(self, mock_client, config):
@@ -522,3 +564,64 @@ class TestUpdateNRQLConditionAggregationWindowPassthrough:
         handler = UpdateNRQLConditionHandler(mock_client, config)
         await handler.handle({"condition_id": "c1", "aggregation_window": 120}, "1234567")
         assert mock_client.alerts.update_nrql_condition.call_args.kwargs["aggregation_window"] == 120
+
+
+class TestGetAlertConditionHandler:
+    async def test_renders_full_baseline_configuration(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {
+            "id": "c1",
+            "name": "Latency anomaly",
+            "type": "BASELINE",
+            "policyId": 7,
+            "baselineDirection": "UPPER_ONLY",
+            "signalSeasonality": "DAILY",
+            "terms": [{"priority": "CRITICAL", "operator": "ABOVE", "threshold": 3, "thresholdDuration": 300}],
+            "signal": {"aggregationWindow": 60, "slideBy": 30, "evaluationDelay": 120, "fillOption": "LAST_VALUE"},
+            "expiration": {"expirationDuration": 600, "closeViolationsOnExpiration": True},
+            "violationTimeLimitSeconds": 86400,
+            "runbookUrl": "https://runbook",
+            "titleTemplate": "{{conditionName}}",
+        }
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        mock_client.alerts.get_nrql_condition.assert_called_once_with("1", "c1")
+        for expected in [
+            "Type: BASELINE",
+            "Baseline: UPPER_ONLY, seasonality DAILY",
+            "Critical: above 3 standard deviations for 300s",
+            "sliding by 30s",
+            "120s evaluation delay",
+            "gaps filled with last value",
+            "Loss of signal: after 600s (closes open incidents)",
+            "force-close after: 86400s",
+            "Runbook: https://runbook",
+            "Title template: {{conditionName}}",
+            "Policy: Policy 7",
+        ]:
+            assert expected in text
+
+    async def test_static_threshold_has_no_deviation_unit(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {
+            "type": "STATIC",
+            "terms": [{"priority": "CRITICAL", "operator": "ABOVE", "threshold": 3, "thresholdDuration": 60}],
+        }
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        assert "Critical: above 3 for 60s" in text
+        assert "Baseline" not in text
+
+
+class TestConditionSettingsPassThrough:
+    async def test_update_handler_forwards_only_given_settings(self, mock_client, config):
+        mock_client.alerts.update_nrql_condition.return_value = {"id": "c1"}
+        await UpdateNRQLConditionHandler(mock_client, config).handle(
+            {"condition_id": "c1", "runbook_url": "https://rb", "slide_by": 30}, "1"
+        )
+        kwargs = mock_client.alerts.update_nrql_condition.call_args.kwargs
+        assert kwargs["settings"] == {"runbook_url": "https://rb", "slide_by": 30}
+
+
+class TestGetAlertConditionPolicyName:
+    async def test_shows_policy_name(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {"id": "c1", "name": "T", "type": "STATIC", "policyId": 7}
+        mock_client.alerts.get_alert_policies.return_value = PaginatedResult(items=[{"id": 7, "name": "[Team] Policy"}])
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        assert "Policy: [Team] Policy" in text

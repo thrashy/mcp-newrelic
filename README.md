@@ -186,6 +186,8 @@ Docker setup below: the image has no secret-store client installed.
 The server is **read-only by default**. Write tools (create/update/delete) are blocked unless you
 opt in, and destructive tools (update/delete/replace, plus muting-rule creation) require a second
 opt-in on top of writes. Calls are also pinned to the configured account unless overrides are enabled.
+Tools these settings block are left out of the tool list, and every listed tool carries MCP
+`readOnlyHint`/`destructiveHint` annotations.
 
 | Variable | CLI flag | Effect |
 | --- | --- | --- |
@@ -200,13 +202,14 @@ Enable writes only for trusted MCP clients. Booleans accept `true/false/1/0/yes/
 ## Available Tools
 
 ### NRQL & Monitoring
-- **`query_nrql`**: Execute custom NRQL queries with full flexibility
+- **`query_nrql`**: Execute custom NRQL queries, with an NRDB `timeout` of 5-120 s (default 60)
 - **`get_app_performance`**: Application performance metrics (avg/p95 response time, throughput). Takes an APM `appName` or an OpenTelemetry `service.name`; OTel services are read from the unsampled `http.server.request.duration` metric
 - **`get_app_errors`**: Error metrics, counts, and error analysis. OTel services count 5xx or `error.type` requests
-- **`get_incidents`**: Recent incidents with time filtering
+- **`get_incidents`**: One row per incident opened or closed in the window, with condition, policy, muted state and close cause
 - **`get_infrastructure_hosts`**: Infrastructure host metrics (CPU, memory, disk)
-- **`get_alert_violations`**: Recent alert violations and status
-- **`get_deployments`**: Deployment markers and impact analysis
+- **`get_alert_violations`**: The incidents from that window that are still open
+- **`get_alert_notifications`**: Workflow notification attempts and delivery failures (NrAiNotification)
+- **`get_deployments`**: Deployment markers and change tracking events
 
 ### Dashboard Management
 - **`get_dashboards`**: List and search dashboards with filtering
@@ -259,7 +262,8 @@ Enable writes only for trusted MCP clients. Booleans accept `true/false/1/0/yes/
 - **`update_muting_rule`**: Update a muting rule's name, conditions, schedule, or enabled state
 - **`delete_muting_rule`**: Delete a muting rule by ID
 - **`list_alert_policies`**: List all alert policies
-- **`list_alert_conditions`**: List alert conditions with optional filters by policy, name, or NRQL query, showing threshold occurrences and signal settings
+- **`list_alert_conditions`**: List alert conditions with optional filters by policy, exact name, name substring, or NRQL query, showing type, terms, signal, loss-of-signal and baseline settings
+- **`get_alert_condition`**: Get one NRQL alert condition by ID with its full configuration
 - **`list_notification_destinations`**: List all notification destinations
 - **`list_notification_channels`**: List all notification channels
 - **`list_workflows`**: List alert workflows with their enabled state, issues filter and destinations, optionally filtered by name

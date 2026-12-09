@@ -20,6 +20,11 @@ NRQL_UPDATE_MUTATIONS = {
     "BASELINE": ("alertsNrqlConditionBaselineUpdate", "AlertsNrqlConditionUpdateBaselineInput"),
 }
 
+NRQL_CREATE_MUTATIONS = {
+    "STATIC": ("alertsNrqlConditionStaticCreate", "AlertsNrqlConditionStaticInput"),
+    "BASELINE": ("alertsNrqlConditionBaselineCreate", "AlertsNrqlConditionBaselineInput"),
+}
+
 DEFAULT_EVENT_FLOW_DELAY = 120
 
 
@@ -49,6 +54,111 @@ def _signal_input(
         if aggregation_timer is not None:
             signal["aggregationTimer"] = aggregation_timer
     return signal
+
+
+NRQL_CONDITION_FIELDS = """
+id
+name
+description
+enabled
+type
+policyId
+runbookUrl
+titleTemplate
+violationTimeLimitSeconds
+nrql { query }
+terms {
+  operator
+  priority
+  threshold
+  thresholdDuration
+  thresholdOccurrences
+  disableHealthStatusReporting
+  disableEventCreation
+}
+signal {
+  aggregationWindow
+  aggregationMethod
+  aggregationDelay
+  aggregationTimer
+  evaluationOffset
+  evaluationDelay
+  fillOption
+  fillValue
+  slideBy
+}
+expiration {
+  expirationDuration
+  openViolationOnExpiration
+  closeViolationsOnExpiration
+  ignoreOnExpectedTermination
+}
+... on AlertsNrqlBaselineCondition { baselineDirection signalSeasonality }
+... on AlertsNrqlStaticCondition { terms { prediction { predictBy preferPredictionViolation } } }
+createdAt
+updatedAt
+"""
+
+_SETTING_FIELDS = {
+    "runbook_url": (None, "runbookUrl"),
+    "title_template": (None, "titleTemplate"),
+    "violation_time_limit_seconds": (None, "violationTimeLimitSeconds"),
+    "fill_option": ("signal", "fillOption"),
+    "fill_value": ("signal", "fillValue"),
+    "slide_by": ("signal", "slideBy"),
+    "evaluation_delay": ("signal", "evaluationDelay"),
+    "expiration_duration": ("expiration", "expirationDuration"),
+    "open_violation_on_expiration": ("expiration", "openViolationOnExpiration"),
+    "close_violations_on_expiration": ("expiration", "closeViolationsOnExpiration"),
+    "ignore_on_expected_termination": ("expiration", "ignoreOnExpectedTermination"),
+}
+CONDITION_SETTING_KEYS = tuple(_SETTING_FIELDS)
+
+
+def _apply_settings(
+    condition: dict[str, Any], settings: dict[str, Any] | None, current_expiration: dict[str, Any] | None = None
+) -> None:
+    """Copy optional condition settings (tool argument names) into a NerdGraph condition input.
+
+    Expiration is sent whole, starting from current_expiration, so an update of one flag keeps the others.
+    """
+    for key, value in (settings or {}).items():
+        if value is None or key not in _SETTING_FIELDS:
+            continue
+        section, field = _SETTING_FIELDS[key]
+        if section is None:
+            condition[field] = value
+        elif section == "expiration" and "expiration" not in condition:
+            condition["expiration"] = {k: v for k, v in (current_expiration or {}).items() if v is not None}
+            condition["expiration"][field] = value
+        else:
+            condition.setdefault(section, {})[field] = value
+
+
+_TERM_DEFAULTS = {"operator": "ABOVE", "thresholdDuration": 300, "thresholdOccurrences": "AT_LEAST_ONCE"}
+
+
+def _merge_term(
+    existing_terms: list[dict[str, Any]], priority: str | None, changes: dict[str, Any]
+) -> list[dict[str, Any]] | ApiError:
+    """Return every existing term with only the targeted priority's term changed, since NerdGraph replaces the list.
+
+    Without a priority the CRITICAL term is targeted, or the only term when there is no CRITICAL one.
+    """
+    terms = [{k: v for k, v in term.items() if v is not None} for term in existing_terms]
+    priorities = [str(term.get("priority", "")).upper() for term in terms]
+    if priority is None:
+        priority = priorities[0] if len(terms) == 1 else "CRITICAL"
+    priority = priority.upper()
+    updates = {k: v for k, v in changes.items() if v is not None}
+    for term in terms:
+        if str(term.get("priority", "")).upper() == priority:
+            term.update(updates)
+            return terms
+    if "threshold" not in updates:
+        return ApiError(f"The condition has no {priority} term; pass threshold to add one")
+    template = {k: v for k, v in (terms[0] if terms else _TERM_DEFAULTS).items() if k in _TERM_DEFAULTS}
+    return [*terms, {**_TERM_DEFAULTS, **template, **updates, "priority": priority}]
 
 
 class AlertsClient:
@@ -96,32 +206,52 @@ class AlertsClient:
         aggregation_method: str = "EVENT_FLOW",
         aggregation_delay: int | None = None,
         aggregation_timer: int | None = None,
+        condition_type: str = "STATIC",
+        baseline_direction: str | None = None,
+        signal_seasonality: str | None = None,
+        warning_threshold: float | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> dict[str, Any] | ApiError:
-        """Create a NRQL alert condition"""
-        mutation = """
-        mutation($accountId: Int!, $policyId: ID!, $condition: AlertsNrqlConditionStaticInput!) {
-          alertsNrqlConditionStaticCreate(accountId: $accountId, policyId: $policyId, condition: $condition) {
+        """Create a NRQL alert condition (STATIC threshold or BASELINE anomaly).
+
+        warning_threshold adds a WARNING term next to the priority term; settings takes the optional
+        CONDITION_SETTING_KEYS (runbook, title template, fill, slide-by, loss of signal, ...).
+        """
+        if condition_type not in NRQL_CREATE_MUTATIONS:
+            return ApiError(f"Creating {condition_type} NRQL conditions is not supported")
+        is_baseline = condition_type == "BASELINE"
+        if is_baseline and not baseline_direction:
+            return ApiError("BASELINE conditions need baseline_direction (LOWER_ONLY, UPPER_ONLY, UPPER_AND_LOWER)")
+        if is_baseline and threshold_operator != "ABOVE":
+            return ApiError("BASELINE conditions only accept threshold_operator ABOVE (deviations from the baseline)")
+        mutation_name, input_type = NRQL_CREATE_MUTATIONS[condition_type]
+        baseline_fields = "baselineDirection\n            signalSeasonality" if is_baseline else ""
+
+        mutation = f"""
+        mutation($accountId: Int!, $policyId: ID!, $condition: {input_type}!) {{
+          {mutation_name}(accountId: $accountId, policyId: $policyId, condition: $condition) {{
             id
+            {baseline_fields}
             name
             enabled
-            nrql {
+            nrql {{
               query
-            }
-            signal {
+            }}
+            signal {{
               aggregationWindow
               aggregationMethod
               aggregationDelay
               aggregationTimer
-            }
-            terms {
+            }}
+            terms {{
               operator
               priority
               threshold
               thresholdDuration
               thresholdOccurrences
-            }
-          }
-        }
+            }}
+          }}
+        }}
         """
 
         signal = _signal_input(aggregation_window, aggregation_method, aggregation_delay, aggregation_timer)
@@ -141,13 +271,22 @@ class AlertsClient:
             ],
         }
 
+        if warning_threshold is not None:
+            condition_config["terms"].append(
+                {**condition_config["terms"][0], "priority": "WARNING", "threshold": warning_threshold}
+            )
+        _apply_settings(condition_config, settings)
         if description:
             condition_config["description"] = description
+        if is_baseline:
+            condition_config["baselineDirection"] = baseline_direction
+            if signal_seasonality:
+                condition_config["signalSeasonality"] = signal_seasonality
 
         return await self._base.execute_mutation(
             mutation,
             {"accountId": int(account_id), "policyId": policy_id, "condition": condition_config},
-            "alertsNrqlConditionStaticCreate",
+            mutation_name,
             "create NRQL condition",
         )
 
@@ -167,11 +306,11 @@ class AlertsClient:
                 value
               }
             }
-            errors {
-              ... on AiNotificationsResponseError {
-                description
-                type
-              }
+            error {
+              ... on AiNotificationsResponseError { description type details }
+              ... on AiNotificationsSuggestionError { description type details }
+              ... on AiNotificationsDataValidationError { details fields { field message } }
+              ... on AiNotificationsConstraintsError { constraints { name dependencies } }
             }
           }
         }
@@ -223,11 +362,11 @@ class AlertsClient:
                 value
               }
             }
-            errors {
-              ... on AiNotificationsResponseError {
-                description
-                type
-              }
+            error {
+              ... on AiNotificationsResponseError { description type details }
+              ... on AiNotificationsSuggestionError { description type details }
+              ... on AiNotificationsDataValidationError { details fields { field message } }
+              ... on AiNotificationsConstraintsError { constraints { name dependencies } }
             }
           }
         }
@@ -265,6 +404,7 @@ class AlertsClient:
         enabled: bool = True,
         filter_name: str = "Filter-name",
         filter_predicates: list[dict[str, Any]] | None = None,
+        muting_rules_handling: str = "NOTIFY_ALL_ISSUES",
     ) -> dict[str, Any] | ApiError:
         """Create a workflow to connect alerts to notification channels"""
         mutation = """
@@ -311,7 +451,7 @@ class AlertsClient:
             "workflowEnabled": enabled,
             "destinationsEnabled": True,
             "enrichmentsEnabled": True,
-            "mutingRulesHandling": "NOTIFY_ALL_ISSUES",
+            "mutingRulesHandling": muting_rules_handling,
             "destinationConfigurations": [{"channelId": cid} for cid in channel_ids],
             "issuesFilter": {"name": filter_name, "type": "FILTER", "predicates": filter_predicates or []},
         }
@@ -361,50 +501,30 @@ class AlertsClient:
             return handle_api_error("get alert policies", e)
 
     async def get_alert_conditions(
-        self, account_id: str, policy_id: str | None = None, name: str | None = None, query: str | None = None
+        self,
+        account_id: str,
+        policy_id: str | None = None,
+        name: str | None = None,
+        query: str | None = None,
+        name_like: str | None = None,
     ) -> PaginatedResult | ApiError:
         """Get alert conditions with cursor-based pagination, optionally filtered"""
-        query_str = """
-        query($accountId: Int!, $searchCriteria: AlertsNrqlConditionsSearchCriteriaInput, $cursor: String) {
-          actor {
-            account(id: $accountId) {
-              alerts {
-                nrqlConditionsSearch(searchCriteria: $searchCriteria, cursor: $cursor) {
-                  nrqlConditions {
-                    id
-                    name
-                    description
-                    enabled
-                    type
-                    policyId
-                    nrql {
-                      query
-                    }
-                    terms {
-                      operator
-                      priority
-                      threshold
-                      thresholdDuration
-                      thresholdOccurrences
-                    }
-                    signal {
-                      aggregationWindow
-                      aggregationMethod
-                      aggregationDelay
-                      aggregationTimer
-                      evaluationOffset
-                      fillOption
-                    }
-                    createdAt
-                    updatedAt
-                  }
+        query_str = f"""
+        query($accountId: Int!, $searchCriteria: AlertsNrqlConditionsSearchCriteriaInput, $cursor: String) {{
+          actor {{
+            account(id: $accountId) {{
+              alerts {{
+                nrqlConditionsSearch(searchCriteria: $searchCriteria, cursor: $cursor) {{
+                  nrqlConditions {{
+                    {NRQL_CONDITION_FIELDS}
+                  }}
                   nextCursor
                   totalCount
-                }
-              }
-            }
-          }
-        }
+                }}
+              }}
+            }}
+          }}
+        }}
         """
 
         search_criteria: dict[str, Any] = {}
@@ -412,6 +532,8 @@ class AlertsClient:
             search_criteria["policyId"] = policy_id
         if name:
             search_criteria["name"] = name
+        if name_like:
+            search_criteria["nameLike"] = name_like
         if query:
             search_criteria["queryLike"] = query
 
@@ -503,22 +625,26 @@ class AlertsClient:
         except API_ERRORS as e:
             return handle_api_error("get notification channels", e)
 
-    async def get_workflows(self, account_id: str) -> PaginatedResult | ApiError:
-        """Get workflows"""
+    async def get_workflows(self, account_id: str, name_like: str | None = None) -> PaginatedResult | ApiError:
+        """Get workflows, optionally only those whose name contains name_like"""
         query = """
-        query($accountId: Int!, $cursor: String) {
+        query($accountId: Int!, $cursor: String, $filters: AiWorkflowsFilters) {
           actor {
             account(id: $accountId) {
               aiWorkflows {
-                workflows(cursor: $cursor) {
+                workflows(cursor: $cursor, filters: $filters) {
                   entities {
                     id
                     name
                     workflowEnabled
+                    mutingRulesHandling
+                    destinationsEnabled
+                    enrichmentsEnabled
                     destinationConfigurations {
                       channelId
                       name
                       type
+                      notificationTriggers
                     }
                     issuesFilter {
                       name
@@ -549,7 +675,7 @@ class AlertsClient:
         try:
             return await self._base.paginate_graphql(
                 query,
-                {"accountId": int(account_id)},
+                {"accountId": int(account_id), "filters": {"nameLike": name_like} if name_like else None},
                 ["data", "actor", "account", "aiWorkflows", "workflows"],
                 "entities",
             )
@@ -634,26 +760,20 @@ class AlertsClient:
             "message": "Alert condition deleted successfully",
         }
 
-    async def _get_nrql_condition(self, account_id: str, condition_id: str) -> dict[str, Any] | ApiError:
-        """Fetch a single NRQL condition by ID to read its current state."""
-        query_str = """
-        query($accountId: Int!, $conditionId: ID!) {
-          actor {
-            account(id: $accountId) {
-              alerts {
-                nrqlCondition(id: $conditionId) {
-                  id
-                  name
-                  description
-                  enabled
-                  type
-                  nrql { query }
-                  terms { operator priority threshold thresholdDuration thresholdOccurrences }
-                }
-              }
-            }
-          }
-        }
+    async def get_nrql_condition(self, account_id: str, condition_id: str) -> dict[str, Any] | ApiError:
+        """Fetch a single NRQL condition by ID with its full configuration."""
+        query_str = f"""
+        query($accountId: Int!, $conditionId: ID!) {{
+          actor {{
+            account(id: $accountId) {{
+              alerts {{
+                nrqlCondition(id: $conditionId) {{
+                  {NRQL_CONDITION_FIELDS}
+                }}
+              }}
+            }}
+          }}
+        }}
         """
         try:
             result = await self._base.execute_graphql(
@@ -685,14 +805,19 @@ class AlertsClient:
         aggregation_method: str | None = None,
         aggregation_delay: int | None = None,
         aggregation_timer: int | None = None,
+        baseline_direction: str | None = None,
+        signal_seasonality: str | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> dict[str, Any] | ApiError:
         """Update an existing NRQL alert condition (fetch-then-merge for partial updates)."""
-        current = await self._get_nrql_condition(account_id, condition_id)
+        current = await self.get_nrql_condition(account_id, condition_id)
         if isinstance(current, ApiError):
             return current
         condition_type = current.get("type")
         if condition_type not in NRQL_UPDATE_MUTATIONS:
             return ApiError(f"Updating {condition_type} NRQL conditions is not supported")
+        if condition_type != "BASELINE" and (baseline_direction or signal_seasonality):
+            return ApiError("baseline_direction and signal_seasonality only apply to BASELINE conditions")
         mutation_name, input_type = NRQL_UPDATE_MUTATIONS[condition_type]
 
         mutation = f"""
@@ -721,12 +846,6 @@ class AlertsClient:
         }}
         """
 
-        needs_term_update = any(
-            v is not None for v in (threshold, threshold_operator, threshold_duration, priority, threshold_occurrences)
-        )
-        existing_terms = current.get("terms") or [{}]
-        existing_term = existing_terms[0]
-
         condition_config: dict[str, Any] = {}
         if name is not None:
             condition_config["name"] = name
@@ -739,22 +858,22 @@ class AlertsClient:
         signal = _signal_input(aggregation_window, aggregation_method, aggregation_delay, aggregation_timer)
         if signal:
             condition_config["signal"] = signal
-        if needs_term_update:
-            condition_config["terms"] = [
-                {
-                    "threshold": threshold if threshold is not None else existing_term.get("threshold", 0),
-                    "operator": threshold_operator
-                    if threshold_operator is not None
-                    else existing_term.get("operator", "ABOVE"),
-                    "thresholdDuration": threshold_duration
-                    if threshold_duration is not None
-                    else existing_term.get("thresholdDuration", 300),
-                    "thresholdOccurrences": threshold_occurrences
-                    if threshold_occurrences is not None
-                    else existing_term.get("thresholdOccurrences", "AT_LEAST_ONCE"),
-                    "priority": priority if priority is not None else existing_term.get("priority", "CRITICAL"),
-                }
-            ]
+        _apply_settings(condition_config, settings, current.get("expiration"))
+        if baseline_direction:
+            condition_config["baselineDirection"] = baseline_direction
+        if signal_seasonality:
+            condition_config["signalSeasonality"] = signal_seasonality
+        term_changes = {
+            "threshold": threshold,
+            "operator": threshold_operator,
+            "thresholdDuration": threshold_duration,
+            "thresholdOccurrences": threshold_occurrences,
+        }
+        if priority is not None or any(v is not None for v in term_changes.values()):
+            terms = _merge_term(current.get("terms") or [], priority, term_changes)
+            if isinstance(terms, ApiError):
+                return terms
+            condition_config["terms"] = terms
 
         return await self._base.execute_mutation(
             mutation,
@@ -806,6 +925,7 @@ class AlertsClient:
         condition_operator: str = "AND",
         conditions: list[dict[str, Any]] | None = None,
         schedule: dict[str, Any] | None = None,
+        action_on_window_ended: str | None = None,
     ) -> dict[str, Any] | ApiError:
         """Create a muting rule to suppress alert notifications"""
         mutation = """
@@ -829,8 +949,10 @@ class AlertsClient:
               timeZone
               repeat
               endRepeat
+              repeatCount
               weeklyRepeatDays
             }
+            actionOnMutingRuleWindowEnded
           }
         }
         """
@@ -848,6 +970,8 @@ class AlertsClient:
             rule_input["description"] = description
         if schedule:
             rule_input["schedule"] = schedule
+        if action_on_window_ended:
+            rule_input["actionOnMutingRuleWindowEnded"] = action_on_window_ended
 
         return await self._base.execute_mutation(
             mutation, {"accountId": int(account_id), "rule": rule_input}, "alertsMutingRuleCreate", "create muting rule"
@@ -879,8 +1003,10 @@ class AlertsClient:
                     timeZone
                     repeat
                     endRepeat
+                    repeatCount
                     weeklyRepeatDays
                   }
+                  actionOnMutingRuleWindowEnded
                   createdAt
                   updatedAt
                 }
@@ -908,8 +1034,13 @@ class AlertsClient:
         condition_operator: str | None = None,
         conditions: list[dict[str, Any]] | None = None,
         schedule: dict[str, Any] | None = None,
+        action_on_window_ended: str | None = None,
     ) -> dict[str, Any] | ApiError:
-        """Update an existing muting rule. Only provided fields are sent (the API patches)."""
+        """Update an existing muting rule. Only provided fields are sent (the API patches).
+
+        NerdGraph takes the operator and the conditions as one object, so when only one is given
+        the other is read from the current rule.
+        """
         mutation = """
         mutation($accountId: Int!, $id: ID!, $rule: AlertsMutingRuleUpdateInput!) {
           alertsMutingRuleUpdate(accountId: $accountId, id: $id, rule: $rule) {
@@ -931,8 +1062,10 @@ class AlertsClient:
               timeZone
               repeat
               endRepeat
+              repeatCount
               weeklyRepeatDays
             }
+            actionOnMutingRuleWindowEnded
           }
         }
         """
@@ -944,13 +1077,18 @@ class AlertsClient:
             rule_input["description"] = description
         if enabled is not None:
             rule_input["enabled"] = enabled
-        if conditions is not None or condition_operator is not None:
-            rule_input["condition"] = {
-                "operator": condition_operator or "AND",
-                "conditions": conditions or [],
-            }
+        if (conditions is None) != (condition_operator is None):
+            current = await self._get_muting_rule_condition(account_id, rule_id)
+            if isinstance(current, ApiError):
+                return current
+            condition_operator = condition_operator or current.get("operator")
+            conditions = conditions if conditions is not None else current.get("conditions") or []
+        if conditions is not None:
+            rule_input["condition"] = {"operator": condition_operator, "conditions": conditions}
         if schedule is not None:
             rule_input["schedule"] = schedule
+        if action_on_window_ended is not None:
+            rule_input["actionOnMutingRuleWindowEnded"] = action_on_window_ended
 
         return await self._base.execute_mutation(
             mutation,
@@ -958,6 +1096,30 @@ class AlertsClient:
             "alertsMutingRuleUpdate",
             "update muting rule",
         )
+
+    async def _get_muting_rule_condition(self, account_id: str, rule_id: str) -> dict[str, Any] | ApiError:
+        query = """
+        query($accountId: Int!, $ruleId: ID!) {
+          actor {
+            account(id: $accountId) {
+              alerts {
+                mutingRule(id: $ruleId) {
+                  condition { operator conditions { attribute operator values } }
+                }
+              }
+            }
+          }
+        }
+        """
+        try:
+            result = await self._base.execute_graphql(query, {"accountId": int(account_id), "ruleId": rule_id})
+        except API_ERRORS as e:
+            return handle_api_error("fetch muting rule", e)
+        rule = extract_nested_data(result, ["data", "actor", "account", "alerts", "mutingRule"])
+        if not rule:
+            return ApiError(f"Muting rule '{rule_id}' not found")
+        condition: dict[str, Any] = rule.get("condition") or {}
+        return condition
 
     async def delete_muting_rule(self, account_id: str, rule_id: str) -> dict[str, Any] | ApiError:
         """Delete a muting rule"""

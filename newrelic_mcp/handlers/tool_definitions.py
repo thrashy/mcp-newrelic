@@ -190,6 +190,60 @@ _AGGREGATION_SCHEMA: dict[str, Any] = {
     },
 }
 
+_CONDITION_SETTINGS_SCHEMA: dict[str, Any] = {
+    "runbook_url": {"type": "string", "description": "Runbook URL shown on incidents"},
+    "title_template": {"type": "string", "description": "Handlebars template for incident titles"},
+    "violation_time_limit_seconds": {
+        "type": "integer",
+        "description": "Force-close incidents open this long (300-2592000)",
+        "minimum": 300,
+        "maximum": 2592000,
+    },
+    "fill_option": {
+        "type": "string",
+        "description": "How gaps in the signal are filled (STATIC uses fill_value)",
+        "enum": ["NONE", "LAST_VALUE", "STATIC"],
+    },
+    "fill_value": {"type": "number", "description": "Value for fill_option STATIC"},
+    "slide_by": {
+        "type": "integer",
+        "description": "Sliding window step in seconds; a factor of aggregation_window and smaller than it",
+    },
+    "evaluation_delay": {
+        "type": "integer",
+        "description": "Seconds to wait before a new signal starts evaluating (0-7200)",
+        "minimum": 0,
+        "maximum": 7200,
+    },
+    "expiration_duration": {
+        "type": "integer",
+        "description": "Seconds without data before the signal counts as lost (30-172800)",
+        "minimum": 30,
+        "maximum": 172800,
+    },
+    "open_violation_on_expiration": {"type": "boolean", "description": "Open an incident when the signal is lost"},
+    "close_violations_on_expiration": {
+        "type": "boolean",
+        "description": "Close open incidents when the signal is lost",
+    },
+    "ignore_on_expected_termination": {
+        "type": "boolean",
+        "description": "Do not treat an expected termination (e.g. a host shut down cleanly) as signal loss",
+    },
+}
+
+_BASELINE_DIRECTION_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "BASELINE only: which deviations open an incident",
+    "enum": ["LOWER_ONLY", "UPPER_ONLY", "UPPER_AND_LOWER"],
+}
+
+_SIGNAL_SEASONALITY_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "BASELINE only: seasonality the baseline models (default: New Relic picks)",
+    "enum": ["NEW_RELIC_CALCULATION", "HOURLY", "DAILY", "WEEKLY", "NONE"],
+}
+
 _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
     "type": "array",
     "description": "Conditions that define which alerts to mute",
@@ -198,7 +252,10 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
         "properties": {
             "attribute": {
                 "type": "string",
-                "description": "Alert attribute (policyId, policyName, conditionId, conditionName, entity.name, entity.type)",
+                "description": (
+                    "Incident attribute: accountId, conditionId, conditionName, conditionRunbookUrl, conditionType, "
+                    "entity.guid, nrqlEventType, nrqlQuery, policyId, policyName, product, targetName or tags.<NAME>"
+                ),
             },
             "operator": {
                 "type": "string",
@@ -209,7 +266,7 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
                     "IN",
                     "NOT_IN",
                     "CONTAINS",
-                    "DOES_NOT_CONTAIN",
+                    "NOT_CONTAINS",
                     "ENDS_WITH",
                     "NOT_ENDS_WITH",
                     "STARTS_WITH",
@@ -229,6 +286,15 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
     },
 }
 
+_MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "What happens to issues muted by this rule when its window ends or it is disabled: "
+        "CLOSE_ISSUES_ON_INACTIVE closes them so a re-opened issue notifies; DO_NOTHING leaves them unnotified"
+    ),
+    "enum": ["CLOSE_ISSUES_ON_INACTIVE", "DO_NOTHING"],
+}
+
 _MUTING_RULE_SCHEDULE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": "Schedule for recurring muting (optional). startTime/endTime format: ISO 8601 (e.g. 2026-04-01T03:00:00)",
@@ -243,8 +309,9 @@ _MUTING_RULE_SCHEDULE_SCHEMA: dict[str, Any] = {
         },
         "endRepeat": {
             "type": "string",
-            "description": "When to stop repeating (ISO 8601, optional)",
+            "description": "When to stop repeating (ISO 8601, optional; or use repeatCount)",
         },
+        "repeatCount": {"type": "integer", "description": "How many times to repeat (optional; or use endRepeat)"},
         "weeklyRepeatDays": {
             "type": "array",
             "description": "Days for WEEKLY repeat",
@@ -354,6 +421,13 @@ def get_monitoring_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "NRQL query to execute"},
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Seconds NRDB may run the query before failing with a timeout (default 60)",
+                        "default": 60,
+                        "minimum": 5,
+                        "maximum": 120,
+                    },
                     "account_id": {
                         "type": "string",
                         "description": "New Relic account ID (optional, uses default if not provided)",
@@ -394,7 +468,10 @@ def get_monitoring_tools() -> list[Tool]:
         ),
         Tool(
             name="get_incidents",
-            description="Get recent incidents from New Relic",
+            description=(
+                "List alert incidents (NrAiIncident) opened or closed in the window, one row per incident, most "
+                "recent first (up to 50), with condition, policy, muted state and close cause"
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -418,10 +495,32 @@ def get_monitoring_tools() -> list[Tool]:
         ),
         Tool(
             name="get_alert_violations",
-            description="Get recent alert violations and incidents",
+            description=(
+                "List incidents that are still open, among those opened or updated in the window "
+                "(the open subset of get_incidents)"
+            ),
             input_schema={
                 "type": "object",
                 "properties": {"hours": _hours_property(24)},
+            },
+        ),
+        Tool(
+            name="get_alert_notifications",
+            description=(
+                "List workflow notification attempts (NrAiNotification): which issue notified which destination, "
+                "through which workflow, and whether delivery succeeded. Use failed_only to find delivery failures."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "hours": _hours_property(24),
+                    "workflow_name": {"type": "string", "description": "Exact workflow name (optional)"},
+                    "failed_only": {
+                        "type": "boolean",
+                        "description": "Only attempts whose status is not SUCCESS (optional)",
+                        "default": False,
+                    },
+                },
             },
         ),
         Tool(
@@ -765,7 +864,7 @@ def get_alert_tools() -> list[Tool]:
         ),
         Tool(
             name="create_nrql_condition",
-            description="Create a NRQL alert condition",
+            description="Create a NRQL alert condition: a STATIC threshold or a BASELINE anomaly condition",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -773,19 +872,37 @@ def get_alert_tools() -> list[Tool]:
                     "name": {"type": "string", "description": "Name of the alert condition"},
                     "description": {"type": "string", "description": "Description of the alert condition (optional)"},
                     "nrql_query": {"type": "string", "description": "NRQL query for the condition"},
-                    "threshold": {"type": "number", "description": "Alert threshold value"},
+                    "condition_type": {
+                        "type": "string",
+                        "description": (
+                            "STATIC compares against a fixed threshold. BASELINE (anomaly) compares against a "
+                            "learned baseline: threshold is standard deviations (1-1000), threshold_operator must be "
+                            "ABOVE, threshold_duration is 120-86400 and baseline_direction is required."
+                        ),
+                        "default": "STATIC",
+                        "enum": ["STATIC", "BASELINE"],
+                    },
+                    "baseline_direction": _BASELINE_DIRECTION_SCHEMA,
+                    "signal_seasonality": _SIGNAL_SEASONALITY_SCHEMA,
+                    "threshold": {
+                        "type": "number",
+                        "description": "Alert threshold value (BASELINE: standard deviations from the baseline)",
+                    },
                     "threshold_operator": {
                         "type": "string",
-                        "description": "Threshold operator (ABOVE, BELOW, EQUAL)",
+                        "description": "How the query result is compared with the threshold",
                         "default": "ABOVE",
-                        "enum": ["ABOVE", "BELOW", "EQUAL"],
+                        "enum": ["ABOVE", "ABOVE_OR_EQUALS", "BELOW", "BELOW_OR_EQUALS", "EQUALS", "NOT_EQUALS"],
                     },
                     "threshold_duration": {
                         "type": "integer",
-                        "description": "Duration in seconds for threshold breach (60-7200)",
+                        "description": (
+                            "Seconds the threshold must be breached, a multiple of aggregation_window "
+                            "(STATIC 60-86400, BASELINE 120-86400)"
+                        ),
                         "default": 300,
                         "minimum": 60,
-                        "maximum": 7200,
+                        "maximum": 86400,
                     },
                     "threshold_occurrences": {
                         "type": "string",
@@ -805,12 +922,19 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "aggregation_window": {
                         "type": "integer",
-                        "description": "Aggregation window in seconds (30-1200)",
+                        "description": "Aggregation window in seconds (30 s to 6 h)",
                         "default": 60,
                         "minimum": 30,
-                        "maximum": 1200,
+                        "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
+                    "warning_threshold": {
+                        "type": "number",
+                        "description": (
+                            "Adds a WARNING term with this threshold and the same operator, duration and occurrences"
+                        ),
+                    },
+                    **_CONDITION_SETTINGS_SCHEMA,
                 },
                 "required": ["policy_id", "name", "nrql_query", "threshold"],
             },
@@ -825,7 +949,22 @@ def get_alert_tools() -> list[Tool]:
                     "type": {
                         "type": "string",
                         "description": "Type of destination (EMAIL, WEBHOOK, SLACK, etc.)",
-                        "enum": ["EMAIL", "WEBHOOK", "SLACK", "PAGERDUTY", "SERVICE_NOW"],
+                        "enum": [
+                            "EMAIL",
+                            "EVENT_BRIDGE",
+                            "JIRA",
+                            "MICROSOFT_TEAMS",
+                            "MOBILE_PUSH",
+                            "PAGERDUTY_ACCOUNT_INTEGRATION",
+                            "PAGERDUTY_SERVICE_INTEGRATION",
+                            "SERVICE_NOW",
+                            "SERVICE_NOW_APP",
+                            "SLACK",
+                            "SLACK_COLLABORATION",
+                            "SLACK_LEGACY",
+                            "WEBHOOK",
+                            "WORKFLOW_AUTOMATION",
+                        ],
                     },
                     "properties": {
                         "type": "object",
@@ -852,7 +991,24 @@ def get_alert_tools() -> list[Tool]:
                     "type": {
                         "type": "string",
                         "description": "Channel type (EMAIL, WEBHOOK, SLACK, etc.)",
-                        "enum": ["EMAIL", "WEBHOOK", "SLACK", "PAGERDUTY", "SERVICE_NOW"],
+                        "enum": [
+                            "EMAIL",
+                            "EVENT_BRIDGE",
+                            "JIRA_CLASSIC",
+                            "JIRA_NEXTGEN",
+                            "MICROSOFT_TEAMS",
+                            "MOBILE_PUSH",
+                            "PAGERDUTY_ACCOUNT_INTEGRATION",
+                            "PAGERDUTY_SERVICE_INTEGRATION",
+                            "SERVICENOW_EVENTS",
+                            "SERVICENOW_INCIDENTS",
+                            "SERVICE_NOW_APP",
+                            "SLACK",
+                            "SLACK_COLLABORATION",
+                            "SLACK_LEGACY",
+                            "WEBHOOK",
+                            "WORKFLOW_AUTOMATION",
+                        ],
                     },
                     "properties": {
                         "type": "object",
@@ -894,6 +1050,16 @@ def get_alert_tools() -> list[Tool]:
                         },
                     },
                     "enabled": {"type": "boolean", "description": "Whether the workflow is enabled", "default": True},
+                    "muting_rules_handling": {
+                        "type": "string",
+                        "description": "Which issues notify when muting rules match them",
+                        "default": "NOTIFY_ALL_ISSUES",
+                        "enum": [
+                            "NOTIFY_ALL_ISSUES",
+                            "DONT_NOTIFY_FULLY_MUTED_ISSUES",
+                            "DONT_NOTIFY_FULLY_OR_PARTIALLY_MUTED_ISSUES",
+                        ],
+                    },
                 },
                 "required": ["name", "channel_ids"],
             },
@@ -928,7 +1094,11 @@ def get_alert_tools() -> list[Tool]:
         ),
         Tool(
             name="update_nrql_condition",
-            description="Update an existing NRQL alert condition",
+            description=(
+                "Update an existing NRQL alert condition; omitted fields keep their values. Threshold fields "
+                "change the term for `priority` (default: the CRITICAL term, or the only term) and keep every "
+                "other term. Passing a priority the condition has no term for adds one, which needs threshold."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -941,13 +1111,13 @@ def get_alert_tools() -> list[Tool]:
                     "threshold_operator": {
                         "type": "string",
                         "description": "New threshold operator (optional)",
-                        "enum": ["ABOVE", "BELOW", "EQUAL"],
+                        "enum": ["ABOVE", "ABOVE_OR_EQUALS", "BELOW", "BELOW_OR_EQUALS", "EQUALS", "NOT_EQUALS"],
                     },
                     "threshold_duration": {
                         "type": "integer",
-                        "description": "New threshold duration in seconds (optional)",
+                        "description": "New threshold duration in seconds, a multiple of aggregation_window (optional)",
                         "minimum": 60,
-                        "maximum": 7200,
+                        "maximum": 86400,
                     },
                     "threshold_occurrences": {
                         "type": "string",
@@ -960,16 +1130,19 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "priority": {
                         "type": "string",
-                        "description": "New alert priority (optional) — NerdGraph accepts only CRITICAL or WARNING",
+                        "description": "Which term the threshold fields change or add (CRITICAL or WARNING)",
                         "enum": ["CRITICAL", "WARNING"],
                     },
                     "aggregation_window": {
                         "type": "integer",
-                        "description": "New aggregation window in seconds (30-1200, optional)",
+                        "description": "New aggregation window in seconds (30 s to 6 h, optional)",
                         "minimum": 30,
-                        "maximum": 1200,
+                        "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
+                    "baseline_direction": _BASELINE_DIRECTION_SCHEMA,
+                    "signal_seasonality": _SIGNAL_SEASONALITY_SCHEMA,
+                    **_CONDITION_SETTINGS_SCHEMA,
                 },
                 "required": ["condition_id"],
             },
@@ -1077,7 +1250,7 @@ def get_alert_tools() -> list[Tool]:
                 "Create a muting rule to suppress alert notifications during scheduled windows. "
                 "Use conditions to match specific policies, condition names, or entity attributes. "
                 "Use schedule for recurring windows (DAILY, WEEKLY). "
-                "Condition attributes: policyId, policyName, conditionId, conditionName, entity.name, entity.type."
+                "Condition attributes: policyId, policyName, conditionId, conditionName, entity.guid, targetName, tags.<NAME>."
             ),
             input_schema={
                 "type": "object",
@@ -1097,6 +1270,7 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "conditions": _MUTING_RULE_CONDITIONS_SCHEMA,
                     "schedule": _MUTING_RULE_SCHEDULE_SCHEMA,
+                    "action_on_window_ended": _MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA,
                 },
                 "required": ["name", "conditions"],
             },
@@ -1124,6 +1298,7 @@ def get_alert_tools() -> list[Tool]:
                         "description": "New conditions defining which alerts to mute (optional, replaces existing)",
                     },
                     "schedule": _MUTING_RULE_SCHEDULE_SCHEMA,
+                    "action_on_window_ended": _MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA,
                 },
                 "required": ["rule_id"],
             },
@@ -1163,11 +1338,27 @@ def get_alert_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Exact condition name to search for (optional)",
                     },
+                    "name_like": {
+                        "type": "string",
+                        "description": "Conditions whose name contains this text (optional)",
+                    },
                     "query": {
                         "type": "string",
                         "description": "Search conditions by NRQL query content (partial match, optional)",
                     },
                 },
+            },
+        ),
+        Tool(
+            name="get_alert_condition",
+            description=(
+                "Get one NRQL alert condition by ID with its full configuration: type, terms, signal, "
+                "loss-of-signal, baseline settings, runbook and title template"
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"condition_id": {"type": "string", "description": "ID of the condition"}},
+                "required": ["condition_id"],
             },
         ),
         Tool(
@@ -1188,7 +1379,7 @@ def get_alert_tools() -> list[Tool]:
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Only workflows whose name contains this text, case-insensitive (optional)",
+                        "description": "Only workflows whose name contains this text, matched by NerdGraph nameLike (optional)",
                     },
                 },
             },
@@ -1339,14 +1530,24 @@ def get_entity_tools() -> list[Tool]:
         Tool(
             name="list_service_levels",
             description=(
-                "List all Service Level Indicators (SLIs/SLOs) for the account. "
-                "Shows objectives, target percentages, time windows, and the NRQL queries "
-                "used to measure good/valid events."
+                "List Service Level Indicators (SLIs/SLOs) for the account with last-hour compliance, "
+                "indicator and target. Filter with name; use get_service_level for the full definition."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "account_id": _ACCOUNT_ID_PROPERTY,
+                    "name": {
+                        "type": "string",
+                        "description": "Only SLIs whose name contains this text (case-insensitive)",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum SLIs to return (default 50)",
+                        "default": 50,
+                        "minimum": 1,
+                        "maximum": 500,
+                    },
                 },
             },
         ),

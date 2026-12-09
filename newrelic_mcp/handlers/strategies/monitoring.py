@@ -5,6 +5,9 @@ from typing import Any
 
 from mcp.types import TextContent
 
+from ...client.base_client import NRQL_DEFAULT_TIMEOUT_SECONDS
+from ...types import ApiError, PaginatedResult
+from ...utils.alert_formatters import format_epoch_ms, format_number
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -14,12 +17,14 @@ class QueryNRQLHandler(ToolHandlerStrategy):
 
     async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
         query = InputValidator.validate_nrql_query(arguments["query"])
-        result = await self.client.query_nrql(account_id, query)
-        return [
-            TextContent(
-                type="text", text=f"NRQL Query Results:\n```json\n{json.dumps(result, indent=2, default=str)}\n```"
-            )
-        ]
+        timeout = InputValidator.validate_nrql_timeout(arguments.get("timeout", NRQL_DEFAULT_TIMEOUT_SECONDS))
+        result = await self.client.query_nrql(account_id, query, timeout)
+        text = f"NRQL Query Results:\n```json\n{json.dumps(result, indent=2, default=str)}\n```"
+        nrql = (((result.get("data") or {}).get("actor") or {}).get("account") or {}).get("nrql") or {}
+        messages = (nrql.get("metadata") or {}).get("messages") or []
+        if messages:
+            text += "\nNRDB messages:\n" + "\n".join(f"- {m}" for m in messages)
+        return [TextContent(type="text", text=text)]
 
 
 def _format_source(metrics: dict[str, Any]) -> str:
@@ -81,6 +86,41 @@ class AppErrorsHandler(ToolHandlerStrategy):
         )
 
 
+def _format_incident(incident: dict[str, Any]) -> str:
+    lines = [
+        f"- **{incident.get('title') or 'Unknown'}**",
+        f"  Incident: {incident.get('incidentId') or incident.get('facet') or 'Unknown'}",
+        f"  Entity: {incident.get('entityName') or incident.get('targetName') or 'Unknown'}",
+        f"  State: {incident.get('state') or 'Unknown'}  Priority: {incident.get('priority') or 'Unknown'}"
+        f"  Muted: {incident.get('muted')}",
+        f"  Condition: {incident.get('conditionName') or 'Unknown'} ({format_number(incident.get('conditionId'))})"
+        f"  Policy: {incident.get('policyName') or 'Unknown'}",
+        f"  Opened: {format_epoch_ms(incident.get('openTime'))}  Last event: {format_epoch_ms(incident.get('lastSeen'))}",
+    ]
+    if incident.get("state") == "close":
+        lines.append(
+            f"  Closed by: {incident.get('closeCause') or 'Unknown'} after {format_number(incident.get('durationSeconds'))}s"
+        )
+    if incident.get("incidentLink"):
+        lines.append(f"  Link: {incident['incidentLink']}")
+    return "\n".join(lines) + "\n\n"
+
+
+def _incident_response(
+    handler: ToolHandlerStrategy, result: PaginatedResult | ApiError, *, error_context: str, noun: str, empty: str
+) -> list[TextContent]:
+    response = handler._handle_list_response(
+        result, error_context=error_context, empty_message=empty, item_noun=noun, format_item=_format_incident
+    )
+    if isinstance(result, PaginatedResult) and result.total_count and result.total_count > len(result.items):
+        found = f"Found {len(result.items)} {noun}:\n\n"
+        response[0].text = (
+            f"Showing the {len(result.items)} most recent of {result.total_count} {noun}; "
+            "narrow with hours or app_name to see the rest.\n\n" + response[0].text.removeprefix(found)
+        )
+    return response
+
+
 class IncidentsHandler(ToolHandlerStrategy):
     """Handler for incidents retrieval"""
 
@@ -91,24 +131,12 @@ class IncidentsHandler(ToolHandlerStrategy):
             app_name = InputValidator.validate_app_name(app_name)
 
         scope = f" for {app_name}" if app_name else ""
-        result = await self.client.monitoring.get_recent_incidents(account_id, hours, app_name)
-        return self._handle_list_response(
-            result,
+        return _incident_response(
+            self,
+            await self.client.monitoring.get_recent_incidents(account_id, hours, app_name),
             error_context="getting incidents",
-            empty_message=f"No incidents found{scope} in the last {hours} hours.",
-            item_noun=f"incidents{scope} in the last {hours} hours",
-            format_item=self._format_incident,
-        )
-
-    @staticmethod
-    def _format_incident(incident: dict[str, Any]) -> str:
-        state = incident.get("event") or incident.get("state") or "Unknown"
-        entity = incident.get("entity.name") or incident.get("targetName") or "Unknown"
-        return (
-            f"- **{incident.get('title', 'Unknown')}**\n"
-            f"  Entity: {entity}\n"
-            f"  State: {state}  Priority: {incident.get('priority', 'Unknown')}\n"
-            f"  Time: {incident.get('timestamp', 'Unknown')}\n\n"
+            noun=f"incidents{scope} in the last {hours} hours",
+            empty=f"No incidents found{scope} in the last {hours} hours.",
         )
 
 
@@ -137,26 +165,50 @@ class InfrastructureHandler(ToolHandlerStrategy):
 
 
 class AlertViolationsHandler(ToolHandlerStrategy):
-    """Handler for alert violations"""
+    """Handler for incidents that are still open"""
 
     async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
         hours = InputValidator.validate_time_range(arguments.get("hours", 24))
-        result = await self.client.monitoring.get_alert_violations(account_id, hours)
+        return _incident_response(
+            self,
+            await self.client.monitoring.get_alert_violations(account_id, hours),
+            error_context="getting alert violations",
+            noun=f"open incidents (opened or updated in the last {hours}h)",
+            empty=f"No open incidents among those opened or updated in the last {hours} hours.",
+        )
+
+
+class NotificationsHandler(ToolHandlerStrategy):
+    """Handler for workflow notification attempts"""
+
+    async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
+        hours = InputValidator.validate_time_range(arguments.get("hours", 24))
+        workflow_name = arguments.get("workflow_name")
+        failed_only = bool(arguments.get("failed_only", False))
+        result = await self.client.monitoring.get_notifications(account_id, hours, workflow_name, failed_only)
+        kind = "failed notifications" if failed_only else "notifications"
+        scope = f" from workflow '{workflow_name}'" if workflow_name else ""
         return self._handle_list_response(
             result,
-            error_context="getting alert violations",
-            empty_message=f"No alert violations found in the last {hours} hours.",
-            item_noun=f"alert violations (last {hours}h)",
-            format_item=self._format_violation,
+            error_context="getting notifications",
+            empty_message=f"No {kind}{scope} in the last {hours} hours.",
+            item_noun=f"{kind}{scope} (last {hours}h, newest first, up to 100)",
+            format_item=self._format_notification,
         )
 
     @staticmethod
-    def _format_violation(violation: dict[str, Any]) -> str:
-        title = violation.get("title", violation.get("name", "Unknown Alert"))
-        state = violation.get("event") or violation.get("state") or "Unknown"
-        timestamp = violation.get("timestamp", violation.get("createdAt", "Unknown"))
-        priority = violation.get("priority", violation.get("priority_level", "Unknown"))
-        return f"- **{title}**\n  State: {state}\n  Priority: {priority}\n  Time: {timestamp}\n\n"
+    def _format_notification(n: dict[str, Any]) -> str:
+        text = (
+            f"- **{n.get('issueName') or 'Unknown issue'}**\n"
+            f"  {n.get('status')} via {n.get('destinationName')} ({n.get('destinationType')}), "
+            f"workflow {n.get('workflowName')}, trigger {n.get('trigger')}\n"
+            f"  Time: {format_epoch_ms(n.get('timestamp'))}\n"
+        )
+        if n.get("notificationResult"):
+            text += f"  Result: {n['notificationResult']}\n"
+        if n.get("issueLink"):
+            text += f"  Issue: {n['issueLink']}\n"
+        return text + "\n"
 
 
 class DeploymentsHandler(ToolHandlerStrategy):
@@ -181,11 +233,13 @@ class DeploymentsHandler(ToolHandlerStrategy):
     @staticmethod
     def _format_deployment(deployment: dict[str, Any]) -> str:
         app = deployment.get("entity.name") or deployment.get("appName") or "Unknown App"
-        timestamp = deployment.get("timestamp", deployment.get("createdAt", "Unknown"))
+        timestamp = format_epoch_ms(deployment.get("timestamp", deployment.get("createdAt")))
         revision = deployment.get("revision") or deployment.get("version") or deployment.get("commit") or "Unknown"
         description = deployment.get("description", "")
         user = deployment.get("user", "")
         text = f"- **{app}**\n  Time: {timestamp}\n  Revision: {revision}\n"
+        if deployment.get("eventType()") == "ChangeTrackingEvent":
+            text += f"  Change: {deployment.get('category') or 'Unknown'} / {deployment.get('type') or 'Unknown'}\n"
         if user:
             text += f"  User: {user}\n"
         if description:
