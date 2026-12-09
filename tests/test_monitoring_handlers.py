@@ -228,3 +228,11 @@ class TestDeploymentsHandler:
         assert "origin/prod-release" in result[0].text
         assert "thrashy" in result[0].text
         assert "Unknown App" not in result[0].text
+
+    async def test_change_tracking_event_shows_category(self, mock_client, config):
+        mock_client.monitoring.get_deployments.return_value = [
+            {"eventType()": "ChangeTrackingEvent", "entity.name": "api", "category": "Deployment", "type": "Basic"}
+        ]
+        handler = DeploymentsHandler(mock_client, config)
+        result = await handler.handle({}, "1234567")
+        assert "Change: Deployment / Basic" in result[0].text

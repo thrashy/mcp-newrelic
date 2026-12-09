@@ -201,6 +201,8 @@ class DeploymentsHandler(ToolHandlerStrategy):
         description = deployment.get("description", "")
         user = deployment.get("user", "")
         text = f"- **{app}**\n  Time: {timestamp}\n  Revision: {revision}\n"
+        if deployment.get("eventType()") == "ChangeTrackingEvent":
+            text += f"  Change: {deployment.get('category') or 'Unknown'} / {deployment.get('type') or 'Unknown'}\n"
         if user:
             text += f"  User: {user}\n"
         if description:

@@ -228,13 +228,22 @@ class TestGetDeployments:
         assert "entity.name = 'MyApp'" in nrql
         assert "appName = 'MyApp'" in nrql
 
-    async def test_fallback_on_error(self):
+    async def test_reads_deployment_and_change_tracking_events(self):
+        client = _make_client()
+        client._base.query_nrql.return_value = _nrql_response([])
+        await client.get_deployments("1234567", None, 168)
+        nrql = client._base.query_nrql.await_args.args[1]
+        assert "FROM Deployment, ChangeTrackingEvent" in nrql
+        assert "Transaction" not in nrql
+
+    async def test_failure_does_not_fall_back_to_transactions(self):
         client = _make_client()
         client._base.query_nrql = AsyncMock(
-            side_effect=[ValueError("fail"), _nrql_response([{"transaction_count": 10}])]
+            side_effect=[ValueError("fail"), _nrql_response([{"transaction_count": 1}])]
         )
-        deployments = await client.get_deployments("1234567", "MyApp", 168)
-        assert len(deployments) == 1
+        result = await client.get_deployments("1234567", "MyApp", 168)
+        assert isinstance(result, ApiError)
+        assert client._base.query_nrql.await_count == 1
 
     async def test_both_fail(self):
         client = _make_client()

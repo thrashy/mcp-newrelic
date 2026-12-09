@@ -225,24 +225,16 @@ class MonitoringClient:
     async def get_deployments(
         self, account_id: str, app_name: str | None = None, hours: int = 168
     ) -> list[dict[str, Any]] | ApiError:
-        """Get deployment markers and their impact"""
+        """Get deployment markers and change tracking events"""
+        where = ""
         if app_name:
             safe_name = escape_nrql_string(app_name)
-            primary = (
-                f"SELECT * FROM Deployment "
-                f"WHERE entity.name = '{safe_name}' OR appName = '{safe_name}' "
-                f"SINCE {hours} hours ago LIMIT 20"
-            )
-            fallback = (
-                f"SELECT count(*) as transaction_count, average(duration) as avg_duration "
-                f"FROM Transaction WHERE appName = '{safe_name}' "
-                f"FACET timestamp SINCE {hours} hours ago LIMIT 20"
-            )
-        else:
-            primary = f"SELECT * FROM Deployment SINCE {hours} hours ago LIMIT 50"
-            fallback = (
-                f"SELECT count(*) as transaction_count, average(duration) as avg_duration "
-                f"FROM Transaction FACET appName SINCE {hours} hours ago LIMIT 20"
-            )
-
-        return await self._query_nrql_with_fallback(account_id, primary, fallback, "get deployments")
+            where = f"WHERE entity.name = '{safe_name}' OR appName = '{safe_name}' "
+        query = (
+            "SELECT eventType(), entity.name, appName, version, revision, commit, user, description, "
+            f"category, type, timestamp FROM Deployment, ChangeTrackingEvent {where}SINCE {hours} hours ago LIMIT 50"
+        )
+        try:
+            return extract_nrql_results(await self._base.query_nrql(account_id, query)) or []
+        except API_ERRORS as e:
+            return handle_api_error("get deployments", e)
