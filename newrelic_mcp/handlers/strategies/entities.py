@@ -99,6 +99,9 @@ class DecodeEntityGuidHandler(ToolHandlerStrategy):
         )
 
 
+_MAX_RELATED = 25
+
+
 class GetEntityHandler(ToolHandlerStrategy):
     """Handler for looking up a single entity by GUID"""
 
@@ -157,6 +160,28 @@ class GetEntityHandler(ToolHandlerStrategy):
             parts.append(f"  Tags ({len(tags_list)}):")
             for t in sorted(tags_list, key=lambda x: x["key"]):
                 parts.append(f"    {t['key']}: {', '.join(t.get('values', []))}")
+        golden = (e.get("goldenMetrics") or {}).get("metrics") or []
+        if golden:
+            parts.append("  Golden metrics:")
+            parts.extend(f"    {m.get('title')}: `{m.get('query')}`" for m in golden)
+        violations = e.get("recentAlertViolations") or []
+        if violations:
+            parts.append(f"  Recent alert violations ({len(violations)}):")
+            parts.extend(
+                f"    {v.get('level') or v.get('alertSeverity')} {v.get('label')} "
+                f"(opened {v.get('openedAt')}, {'closed ' + str(v['closedAt']) if v.get('closedAt') else 'open'})"
+                for v in violations
+            )
+        related = (e.get("relatedEntities") or {}).get("results") or []
+        if related:
+            parts.append(f"  Related entities ({len(related)}):")
+            for edge in related[:_MAX_RELATED]:
+                source = (edge.get("source") or {}).get("entity") or {}
+                target = (edge.get("target") or {}).get("entity") or {}
+                other = target if source.get("guid") == e.get("guid") else source
+                parts.append(
+                    f"    {edge.get('type')}: {other.get('name')} ({other.get('entityType')}, {other.get('guid')})"
+                )
         return "\n".join(parts)
 
 

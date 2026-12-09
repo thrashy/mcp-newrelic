@@ -422,6 +422,29 @@ class TestGetEntityHandler:
         assert "java" in text
         assert "env: prod" in text
 
+    async def test_golden_metrics_violations_and_related_entities(self, mock_client, config):
+        mock_client.base.get_entity.return_value = {
+            "guid": "app1",
+            "name": "My App",
+            "goldenMetrics": {"metrics": [{"title": "Throughput", "query": "SELECT rate(count(*), 1 minute)"}]},
+            "recentAlertViolations": [
+                {"label": "High latency", "level": "CRITICAL", "openedAt": 1700000000000, "closedAt": None}
+            ],
+            "relatedEntities": {
+                "results": [
+                    {
+                        "type": "CALLS",
+                        "source": {"entity": {"guid": "app1", "name": "My App"}},
+                        "target": {"entity": {"guid": "db1", "name": "orders-db", "entityType": "APM_DATABASE"}},
+                    }
+                ]
+            },
+        }
+        text = (await GetEntityHandler(mock_client, config).handle({"guid": "entguid123456"}, ""))[0].text
+        assert "Throughput: `SELECT rate(count(*), 1 minute)`" in text
+        assert "CRITICAL High latency (opened 1700000000000, open)" in text
+        assert "CALLS: orders-db (APM_DATABASE, db1)" in text
+
     async def test_error_propagated(self, mock_client, config):
         mock_client.base.get_entity.return_value = ApiError("Entity not found")
         handler = GetEntityHandler(mock_client, config)

@@ -224,6 +224,15 @@ class BaseNewRelicClient:
               permalink
               account { id name }
               tags { key values }
+              goldenMetrics { metrics { title query } }
+              recentAlertViolations { label level alertSeverity openedAt closedAt violationUrl }
+              relatedEntities {
+                results {
+                  type
+                  source { entity { guid name entityType } }
+                  target { entity { guid name entityType } }
+                }
+              }
               ... on ApmApplicationEntity {
                 language
                 applicationId

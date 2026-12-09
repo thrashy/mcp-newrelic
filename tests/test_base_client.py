@@ -204,6 +204,9 @@ class TestGetEntity:
         result = await client.get_entity("abc123")
         assert result["name"] == "My App"
         assert result["domain"] == "APM"
+        query = client._http_client.post.call_args.kwargs["json"]["query"]
+        for field in ["goldenMetrics", "recentAlertViolations", "relatedEntities"]:
+            assert field in query
 
     async def test_entity_not_found_returns_api_error(self):
         from newrelic_mcp.types import ApiError
