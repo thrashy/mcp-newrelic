@@ -232,6 +232,15 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
     },
 }
 
+_MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "What happens to issues muted by this rule when its window ends or it is disabled: "
+        "CLOSE_ISSUES_ON_INACTIVE closes them so a re-opened issue notifies; DO_NOTHING leaves them unnotified"
+    ),
+    "enum": ["CLOSE_ISSUES_ON_INACTIVE", "DO_NOTHING"],
+}
+
 _MUTING_RULE_SCHEDULE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": "Schedule for recurring muting (optional). startTime/endTime format: ISO 8601 (e.g. 2026-04-01T03:00:00)",
@@ -246,8 +255,9 @@ _MUTING_RULE_SCHEDULE_SCHEMA: dict[str, Any] = {
         },
         "endRepeat": {
             "type": "string",
-            "description": "When to stop repeating (ISO 8601, optional)",
+            "description": "When to stop repeating (ISO 8601, optional; or use repeatCount)",
         },
+        "repeatCount": {"type": "integer", "description": "How many times to repeat (optional; or use endRepeat)"},
         "weeklyRepeatDays": {
             "type": "array",
             "description": "Days for WEEKLY repeat",
@@ -1175,6 +1185,7 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "conditions": _MUTING_RULE_CONDITIONS_SCHEMA,
                     "schedule": _MUTING_RULE_SCHEDULE_SCHEMA,
+                    "action_on_window_ended": _MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA,
                 },
                 "required": ["name", "conditions"],
             },
@@ -1202,6 +1213,7 @@ def get_alert_tools() -> list[Tool]:
                         "description": "New conditions defining which alerts to mute (optional, replaces existing)",
                     },
                     "schedule": _MUTING_RULE_SCHEDULE_SCHEMA,
+                    "action_on_window_ended": _MUTING_RULE_ACTION_ON_WINDOW_ENDED_SCHEMA,
                 },
                 "required": ["rule_id"],
             },

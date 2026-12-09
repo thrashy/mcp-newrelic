@@ -348,7 +348,7 @@ class TestCreateMutingRuleHandler:
         assert "mr1" in result[0].text
         assert "WEEKLY" in result[0].text
         mock_client.alerts.create_muting_rule.assert_called_once_with(
-            "1234567", "Maintenance", None, True, "AND", conditions, None
+            "1234567", "Maintenance", None, True, "AND", conditions, None, action_on_window_ended=None
         )
 
     async def test_error_propagated(self, mock_client, config):
@@ -359,6 +359,20 @@ class TestCreateMutingRuleHandler:
 
 
 class TestListMutingRulesHandler:
+    async def test_shows_repeat_count_and_window_end_action(self, mock_client, config):
+        mock_client.alerts.get_muting_rules.return_value = PaginatedResult(
+            items=[
+                {
+                    "name": "Deploys",
+                    "schedule": {"repeat": "DAILY", "repeatCount": 3},
+                    "actionOnMutingRuleWindowEnded": "CLOSE_ISSUES_ON_INACTIVE",
+                }
+            ]
+        )
+        text = (await ListMutingRulesHandler(mock_client, config).handle({}, "1234567"))[0].text
+        assert "3 times" in text
+        assert "When the window ends: CLOSE_ISSUES_ON_INACTIVE" in text
+
     async def test_no_rules(self, mock_client, config):
         mock_client.alerts.get_muting_rules.return_value = PaginatedResult(items=[])
         handler = ListMutingRulesHandler(mock_client, config)
@@ -432,6 +446,7 @@ class TestUpdateMutingRuleHandler:
             condition_operator=None,
             conditions=None,
             schedule=None,
+            action_on_window_ended=None,
         )
 
     async def test_error(self, mock_client, config):

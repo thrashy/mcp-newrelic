@@ -192,6 +192,62 @@ class TestUpdateMutingRule:
         variables = client._base.execute_graphql.call_args.args[1]
         assert variables["rule"] == {"condition": {"operator": "OR", "conditions": conditions}}
 
+    async def test_operator_alone_keeps_current_conditions(self):
+        client = _make_client()
+        conditions = [{"attribute": "policyName", "operator": "EQUALS", "values": ["Prod"]}]
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[
+                {
+                    "data": {
+                        "actor": {
+                            "account": {
+                                "alerts": {"mutingRule": {"condition": {"operator": "AND", "conditions": conditions}}}
+                            }
+                        }
+                    }
+                },
+                {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}},
+            ]
+        )
+        await client.update_muting_rule("1234567", "mr1", condition_operator="OR")
+        assert client._base.execute_graphql.call_args.args[1]["rule"] == {
+            "condition": {"operator": "OR", "conditions": conditions}
+        }
+
+    async def test_conditions_alone_keep_current_operator(self):
+        client = _make_client()
+        conditions = [{"attribute": "policyId", "operator": "EQUALS", "values": ["1"]}]
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[
+                {
+                    "data": {
+                        "actor": {
+                            "account": {"alerts": {"mutingRule": {"condition": {"operator": "OR", "conditions": []}}}}
+                        }
+                    }
+                },
+                {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}},
+            ]
+        )
+        await client.update_muting_rule("1234567", "mr1", conditions=conditions)
+        assert client._base.execute_graphql.call_args.args[1]["rule"]["condition"]["operator"] == "OR"
+
+    async def test_missing_rule_is_an_error_without_mutating(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            return_value={"data": {"actor": {"account": {"alerts": {"mutingRule": None}}}}}
+        )
+        result = await client.update_muting_rule("1234567", "mr1", condition_operator="OR")
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_awaited_once()
+
+    async def test_action_on_window_ended_sent(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}}
+        await client.update_muting_rule("1234567", "mr1", action_on_window_ended="DO_NOTHING")
+        assert client._base.execute_graphql.call_args.args[1]["rule"] == {"actionOnMutingRuleWindowEnded": "DO_NOTHING"}
+        assert "actionOnMutingRuleWindowEnded" in client._base.execute_graphql.call_args.args[0]
+
     async def test_empty_response(self):
         client = _make_client()
         client._base.execute_graphql.return_value = {"data": {"alertsMutingRuleUpdate": {}}}

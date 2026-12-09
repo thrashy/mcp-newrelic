@@ -303,7 +303,14 @@ class CreateMutingRuleHandler(ToolHandlerStrategy):
 
         result = self._unwrap(
             await self.client.alerts.create_muting_rule(
-                account_id, name, description, enabled, condition_operator, conditions, schedule
+                account_id,
+                name,
+                description,
+                enabled,
+                condition_operator,
+                conditions,
+                schedule,
+                action_on_window_ended=arguments.get("action_on_window_ended"),
             ),
             f"creating muting rule '{name}'",
         )
@@ -372,7 +379,12 @@ class ListMutingRulesHandler(ToolHandlerStrategy):
             sched_str = f"{repeat} {start} - {end} ({tz})"
             if days:
                 sched_str += f" [{', '.join(days)}]"
+            if schedule.get("repeatCount"):
+                sched_str += f", {schedule['repeatCount']} times"
             lines.append(f"  Schedule: {sched_str}")
+
+        if rule.get("actionOnMutingRuleWindowEnded"):
+            lines.append(f"  When the window ends: {rule['actionOnMutingRuleWindowEnded']}")
 
         lines.append("")
         return "\n".join(lines) + "\n"
@@ -393,6 +405,7 @@ class UpdateMutingRuleHandler(ToolHandlerStrategy):
                 condition_operator=arguments.get("condition_operator"),
                 conditions=arguments.get("conditions"),
                 schedule=arguments.get("schedule"),
+                action_on_window_ended=arguments.get("action_on_window_ended"),
             ),
             f"updating muting rule '{rule_id}'",
         )

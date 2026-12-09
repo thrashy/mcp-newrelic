@@ -855,6 +855,7 @@ class AlertsClient:
         condition_operator: str = "AND",
         conditions: list[dict[str, Any]] | None = None,
         schedule: dict[str, Any] | None = None,
+        action_on_window_ended: str | None = None,
     ) -> dict[str, Any] | ApiError:
         """Create a muting rule to suppress alert notifications"""
         mutation = """
@@ -878,8 +879,10 @@ class AlertsClient:
               timeZone
               repeat
               endRepeat
+              repeatCount
               weeklyRepeatDays
             }
+            actionOnMutingRuleWindowEnded
           }
         }
         """
@@ -897,6 +900,8 @@ class AlertsClient:
             rule_input["description"] = description
         if schedule:
             rule_input["schedule"] = schedule
+        if action_on_window_ended:
+            rule_input["actionOnMutingRuleWindowEnded"] = action_on_window_ended
 
         return await self._base.execute_mutation(
             mutation, {"accountId": int(account_id), "rule": rule_input}, "alertsMutingRuleCreate", "create muting rule"
@@ -928,8 +933,10 @@ class AlertsClient:
                     timeZone
                     repeat
                     endRepeat
+                    repeatCount
                     weeklyRepeatDays
                   }
+                  actionOnMutingRuleWindowEnded
                   createdAt
                   updatedAt
                 }
@@ -957,8 +964,13 @@ class AlertsClient:
         condition_operator: str | None = None,
         conditions: list[dict[str, Any]] | None = None,
         schedule: dict[str, Any] | None = None,
+        action_on_window_ended: str | None = None,
     ) -> dict[str, Any] | ApiError:
-        """Update an existing muting rule. Only provided fields are sent (the API patches)."""
+        """Update an existing muting rule. Only provided fields are sent (the API patches).
+
+        NerdGraph takes the operator and the conditions as one object, so when only one is given
+        the other is read from the current rule.
+        """
         mutation = """
         mutation($accountId: Int!, $id: ID!, $rule: AlertsMutingRuleUpdateInput!) {
           alertsMutingRuleUpdate(accountId: $accountId, id: $id, rule: $rule) {
@@ -980,8 +992,10 @@ class AlertsClient:
               timeZone
               repeat
               endRepeat
+              repeatCount
               weeklyRepeatDays
             }
+            actionOnMutingRuleWindowEnded
           }
         }
         """
@@ -993,13 +1007,18 @@ class AlertsClient:
             rule_input["description"] = description
         if enabled is not None:
             rule_input["enabled"] = enabled
-        if conditions is not None or condition_operator is not None:
-            rule_input["condition"] = {
-                "operator": condition_operator or "AND",
-                "conditions": conditions or [],
-            }
+        if (conditions is None) != (condition_operator is None):
+            current = await self._get_muting_rule_condition(account_id, rule_id)
+            if isinstance(current, ApiError):
+                return current
+            condition_operator = condition_operator or current.get("operator")
+            conditions = conditions if conditions is not None else current.get("conditions") or []
+        if conditions is not None:
+            rule_input["condition"] = {"operator": condition_operator, "conditions": conditions}
         if schedule is not None:
             rule_input["schedule"] = schedule
+        if action_on_window_ended is not None:
+            rule_input["actionOnMutingRuleWindowEnded"] = action_on_window_ended
 
         return await self._base.execute_mutation(
             mutation,
@@ -1007,6 +1026,30 @@ class AlertsClient:
             "alertsMutingRuleUpdate",
             "update muting rule",
         )
+
+    async def _get_muting_rule_condition(self, account_id: str, rule_id: str) -> dict[str, Any] | ApiError:
+        query = """
+        query($accountId: Int!, $ruleId: ID!) {
+          actor {
+            account(id: $accountId) {
+              alerts {
+                mutingRule(id: $ruleId) {
+                  condition { operator conditions { attribute operator values } }
+                }
+              }
+            }
+          }
+        }
+        """
+        try:
+            result = await self._base.execute_graphql(query, {"accountId": int(account_id), "ruleId": rule_id})
+        except API_ERRORS as e:
+            return handle_api_error("fetch muting rule", e)
+        rule = extract_nested_data(result, ["data", "actor", "account", "alerts", "mutingRule"])
+        if not rule:
+            return ApiError(f"Muting rule '{rule_id}' not found")
+        condition: dict[str, Any] = rule.get("condition") or {}
+        return condition
 
     async def delete_muting_rule(self, account_id: str, rule_id: str) -> dict[str, Any] | ApiError:
         """Delete a muting rule"""
