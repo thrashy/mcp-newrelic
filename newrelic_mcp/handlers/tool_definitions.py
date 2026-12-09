@@ -978,6 +978,16 @@ def get_alert_tools() -> list[Tool]:
                         },
                     },
                     "enabled": {"type": "boolean", "description": "Whether the workflow is enabled", "default": True},
+                    "muting_rules_handling": {
+                        "type": "string",
+                        "description": "Which issues notify when muting rules match them",
+                        "default": "NOTIFY_ALL_ISSUES",
+                        "enum": [
+                            "NOTIFY_ALL_ISSUES",
+                            "DONT_NOTIFY_FULLY_MUTED_ISSUES",
+                            "DONT_NOTIFY_FULLY_OR_PARTIALLY_MUTED_ISSUES",
+                        ],
+                    },
                 },
                 "required": ["name", "channel_ids"],
             },
@@ -1278,7 +1288,7 @@ def get_alert_tools() -> list[Tool]:
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Only workflows whose name contains this text, case-insensitive (optional)",
+                        "description": "Only workflows whose name contains this text, matched by NerdGraph nameLike (optional)",
                     },
                 },
             },

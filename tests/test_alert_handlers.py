@@ -214,18 +214,29 @@ class TestListWorkflowsHandler:
                             {"attribute": "labels.policyIds", "operator": "EXACTLY_MATCHES", "values": ["7579050"]}
                         ]
                     },
-                    "destinationConfigurations": [{"name": "amlg-sonar-prod-alerts", "type": "SLACK"}],
+                    "mutingRulesHandling": "DONT_NOTIFY_FULLY_MUTED_ISSUES",
+                    "destinationsEnabled": True,
+                    "enrichmentsEnabled": False,
+                    "destinationConfigurations": [
+                        {
+                            "name": "amlg-sonar-prod-alerts",
+                            "type": "SLACK",
+                            "notificationTriggers": ["ACTIVATED", "CLOSED"],
+                        }
+                    ],
                 },
-                {"name": "Other", "id": "wf2"},
             ]
         )
         handler = ListWorkflowsHandler(mock_client, config)
         text = (await handler.handle({"name": "sonar"}, "1234567"))[0].text
+        mock_client.alerts.get_workflows.assert_called_once_with("1234567", name_like="sonar")
         assert "Found 1 workflows" in text
         assert "Enabled: True" in text
+        assert "Muted issues: DONT_NOTIFY_FULLY_MUTED_ISSUES" in text
+        assert "Enrichments disabled" in text
+        assert "Destinations disabled" not in text
         assert "labels.policyIds EXACTLY_MATCHES ['7579050']" in text
-        assert "amlg-sonar-prod-alerts (SLACK)" in text
-        assert "Other" not in text
+        assert "amlg-sonar-prod-alerts (SLACK, on ACTIVATED/CLOSED)" in text
 
 
 class TestCreateWorkflowHandler:

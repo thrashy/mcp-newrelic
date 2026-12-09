@@ -75,6 +75,12 @@ def format_workflow(workflow: dict[str, Any]) -> str:
         f"  ID: {workflow.get('id', 'Unknown')}",
         f"  Enabled: {workflow.get('workflowEnabled', 'Unknown')}",
     ]
+    if workflow.get("mutingRulesHandling"):
+        lines.append(f"  Muted issues: {workflow['mutingRulesHandling']}")
+    if workflow.get("destinationsEnabled") is False:
+        lines.append("  Destinations disabled")
+    if workflow.get("enrichmentsEnabled") is False:
+        lines.append("  Enrichments disabled")
 
     predicates = (workflow.get("issuesFilter") or {}).get("predicates") or []
     if predicates:
@@ -83,7 +89,12 @@ def format_workflow(workflow: dict[str, Any]) -> str:
 
     destinations = workflow.get("destinationConfigurations") or []
     if destinations:
-        rendered = ", ".join(f"{d.get('name', 'Unknown')} ({d.get('type', 'Unknown')})" for d in destinations)
+        rendered = ", ".join(
+            f"{d.get('name', 'Unknown')} ({d.get('type', 'Unknown')}"
+            + (f", on {'/'.join(d['notificationTriggers'])}" if d.get("notificationTriggers") else "")
+            + ")"
+            for d in destinations
+        )
         lines.append(f"  Destinations: {rendered}")
 
     lines.append("")

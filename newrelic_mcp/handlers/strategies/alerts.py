@@ -130,7 +130,13 @@ class CreateWorkflowHandler(ToolHandlerStrategy):
 
         result = self._unwrap(
             await self.client.alerts.create_workflow(
-                account_id, name, channel_ids, enabled, filter_name, filter_predicates
+                account_id,
+                name,
+                channel_ids,
+                enabled,
+                filter_name,
+                filter_predicates,
+                muting_rules_handling=arguments.get("muting_rules_handling", "NOTIFY_ALL_ISSUES"),
             ),
             f"creating workflow '{name}'",
         )
@@ -464,10 +470,7 @@ class ListWorkflowsHandler(ToolHandlerStrategy):
     """Handler for listing workflows"""
 
     async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
-        result = await self.client.alerts.get_workflows(account_id)
-        name = (arguments.get("name") or "").lower()
-        if name and isinstance(result, PaginatedResult):
-            result = PaginatedResult(items=[w for w in result.items if name in (w.get("name") or "").lower()])
+        result = await self.client.alerts.get_workflows(account_id, name_like=arguments.get("name"))
         return self._handle_list_response(
             result,
             error_context="listing workflows",

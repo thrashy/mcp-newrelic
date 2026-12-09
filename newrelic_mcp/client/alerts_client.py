@@ -314,6 +314,7 @@ class AlertsClient:
         enabled: bool = True,
         filter_name: str = "Filter-name",
         filter_predicates: list[dict[str, Any]] | None = None,
+        muting_rules_handling: str = "NOTIFY_ALL_ISSUES",
     ) -> dict[str, Any] | ApiError:
         """Create a workflow to connect alerts to notification channels"""
         mutation = """
@@ -360,7 +361,7 @@ class AlertsClient:
             "workflowEnabled": enabled,
             "destinationsEnabled": True,
             "enrichmentsEnabled": True,
-            "mutingRulesHandling": "NOTIFY_ALL_ISSUES",
+            "mutingRulesHandling": muting_rules_handling,
             "destinationConfigurations": [{"channelId": cid} for cid in channel_ids],
             "issuesFilter": {"name": filter_name, "type": "FILTER", "predicates": filter_predicates or []},
         }
@@ -552,22 +553,26 @@ class AlertsClient:
         except API_ERRORS as e:
             return handle_api_error("get notification channels", e)
 
-    async def get_workflows(self, account_id: str) -> PaginatedResult | ApiError:
-        """Get workflows"""
+    async def get_workflows(self, account_id: str, name_like: str | None = None) -> PaginatedResult | ApiError:
+        """Get workflows, optionally only those whose name contains name_like"""
         query = """
-        query($accountId: Int!, $cursor: String) {
+        query($accountId: Int!, $cursor: String, $filters: AiWorkflowsFilters) {
           actor {
             account(id: $accountId) {
               aiWorkflows {
-                workflows(cursor: $cursor) {
+                workflows(cursor: $cursor, filters: $filters) {
                   entities {
                     id
                     name
                     workflowEnabled
+                    mutingRulesHandling
+                    destinationsEnabled
+                    enrichmentsEnabled
                     destinationConfigurations {
                       channelId
                       name
                       type
+                      notificationTriggers
                     }
                     issuesFilter {
                       name
@@ -598,7 +603,7 @@ class AlertsClient:
         try:
             return await self._base.paginate_graphql(
                 query,
-                {"accountId": int(account_id)},
+                {"accountId": int(account_id), "filters": {"nameLike": name_like} if name_like else None},
                 ["data", "actor", "account", "aiWorkflows", "workflows"],
                 "entities",
             )

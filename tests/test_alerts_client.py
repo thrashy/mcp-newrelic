@@ -158,14 +158,30 @@ class TestGetDestinations:
 
 
 class TestGetWorkflows:
+    async def test_name_filter_is_sent_to_nerdgraph(self):
+        client = _make_client()
+        client._base.paginate_graphql.return_value = PaginatedResult(items=[])
+        await client.get_workflows("1234567", name_like="sonar")
+        assert client._base.paginate_graphql.call_args.args[1]["filters"] == {"nameLike": "sonar"}
+
+    async def test_create_sends_muting_rules_handling(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"aiWorkflowsCreateWorkflow": {"workflow": {"id": "w1"}}}}
+        await client.create_workflow("1234567", "W", ["c1"], muting_rules_handling="DONT_NOTIFY_FULLY_MUTED_ISSUES")
+        data = client._base.execute_graphql.call_args.args[1]["createWorkflowData"]
+        assert data["mutingRulesHandling"] == "DONT_NOTIFY_FULLY_MUTED_ISSUES"
+
     async def test_success(self):
         client = _make_client()
         client._base.paginate_graphql.return_value = PaginatedResult(
             items=[{"id": "w1", "name": "Prod Workflow"}], total_count=1
         )
         result = await client.get_workflows("1234567")
-        query, _variables = client._base.paginate_graphql.call_args.args[:2]
-        assert "workflows(cursor: $cursor)" in query
+        query, variables = client._base.paginate_graphql.call_args.args[:2]
+        assert "workflows(cursor: $cursor, filters: $filters)" in query
+        assert "mutingRulesHandling" in query
+        assert "notificationTriggers" in query
+        assert variables["filters"] is None
         assert isinstance(result, PaginatedResult)
         assert len(result.items) == 1
         assert result.items[0]["name"] == "Prod Workflow"
