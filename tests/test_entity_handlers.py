@@ -468,6 +468,7 @@ class TestListServiceLevelsFilter:
         assert "Latency 1" in text
         assert "Latency 2" not in text
         assert "other" not in text
+        assert "Found 2" not in text
 
 
 class TestEntityViolationFormatting:

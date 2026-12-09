@@ -309,9 +309,10 @@ class ListServiceLevelsHandler(ToolHandlerStrategy):
             format_item=self._format_sli,
         )
         if len(matches) > limit:
+            found = f"Found {limit} service level indicator(s){scope}:\n\n"
             response[0].text = (
                 f"Showing {limit} of {len(matches)} service level indicators{scope}; "
-                "narrow with name or raise limit.\n\n" + response[0].text
+                "narrow with name or raise limit.\n\n" + response[0].text.removeprefix(found)
             )
         return response
 
