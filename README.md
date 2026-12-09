@@ -202,13 +202,14 @@ Enable writes only for trusted MCP clients. Booleans accept `true/false/1/0/yes/
 ## Available Tools
 
 ### NRQL & Monitoring
-- **`query_nrql`**: Execute custom NRQL queries with full flexibility
+- **`query_nrql`**: Execute custom NRQL queries, with an NRDB `timeout` of 5-120 s (default 60)
 - **`get_app_performance`**: Application performance metrics (avg/p95 response time, throughput). Takes an APM `appName` or an OpenTelemetry `service.name`; OTel services are read from the unsampled `http.server.request.duration` metric
 - **`get_app_errors`**: Error metrics, counts, and error analysis. OTel services count 5xx or `error.type` requests
-- **`get_incidents`**: Recent incidents with time filtering
+- **`get_incidents`**: One row per incident opened or closed in the window, with condition, policy, muted state and close cause
 - **`get_infrastructure_hosts`**: Infrastructure host metrics (CPU, memory, disk)
-- **`get_alert_violations`**: Recent alert violations and status
-- **`get_deployments`**: Deployment markers and impact analysis
+- **`get_alert_violations`**: The incidents from that window that are still open
+- **`get_alert_notifications`**: Workflow notification attempts and delivery failures (NrAiNotification)
+- **`get_deployments`**: Deployment markers and change tracking events
 
 ### Dashboard Management
 - **`get_dashboards`**: List and search dashboards with filtering

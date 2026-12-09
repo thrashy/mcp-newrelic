@@ -44,6 +44,7 @@ REQUIRED_ATTRIBUTES = {
         "durationSeconds",
         "incidentLink",
     ],
+    "NrAiNotification": ["issueName", "workflowName", "destinationName", "destinationType", "status", "trigger"],
     "SystemSample": ["hostname", "cpuPercent", "memoryUsedPercent", "diskUsedPercent"],
     "SyntheticCheck": ["result", "duration", "locationLabel"],
 }

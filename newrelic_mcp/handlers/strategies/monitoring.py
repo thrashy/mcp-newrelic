@@ -174,6 +174,39 @@ class AlertViolationsHandler(ToolHandlerStrategy):
         )
 
 
+class NotificationsHandler(ToolHandlerStrategy):
+    """Handler for workflow notification attempts"""
+
+    async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
+        hours = InputValidator.validate_time_range(arguments.get("hours", 24))
+        workflow_name = arguments.get("workflow_name")
+        failed_only = bool(arguments.get("failed_only", False))
+        result = await self.client.monitoring.get_notifications(account_id, hours, workflow_name, failed_only)
+        kind = "failed notifications" if failed_only else "notifications"
+        scope = f" from workflow '{workflow_name}'" if workflow_name else ""
+        return self._handle_list_response(
+            result,
+            error_context="getting notifications",
+            empty_message=f"No {kind}{scope} in the last {hours} hours.",
+            item_noun=f"{kind}{scope} (last {hours}h, newest first, up to 100)",
+            format_item=self._format_notification,
+        )
+
+    @staticmethod
+    def _format_notification(n: dict[str, Any]) -> str:
+        text = (
+            f"- **{n.get('issueName') or 'Unknown issue'}**\n"
+            f"  {n.get('status')} via {n.get('destinationName')} ({n.get('destinationType')}), "
+            f"workflow {n.get('workflowName')}, trigger {n.get('trigger')}\n"
+            f"  Time: {n.get('timestamp')}\n"
+        )
+        if n.get("notificationResult"):
+            text += f"  Result: {n['notificationResult']}\n"
+        if n.get("issueLink"):
+            text += f"  Issue: {n['issueLink']}\n"
+        return text + "\n"
+
+
 class DeploymentsHandler(ToolHandlerStrategy):
     """Handler for deployments"""
 

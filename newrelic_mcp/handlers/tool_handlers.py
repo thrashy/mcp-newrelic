@@ -74,6 +74,7 @@ from .strategies.monitoring import (
     DeploymentsHandler,
     IncidentsHandler,
     InfrastructureHandler,
+    NotificationsHandler,
     QueryNRQLHandler,
 )
 from .tool_definitions import get_all_tools
@@ -199,6 +200,7 @@ class ToolHandlers:
             "get_infrastructure_hosts": InfrastructureHandler(client, config),
             "get_alert_violations": AlertViolationsHandler(client, config),
             "get_deployments": DeploymentsHandler(client, config),
+            "get_alert_notifications": NotificationsHandler(client, config),
             "get_dashboards": GetDashboardsHandler(client, config),
             "create_dashboard": CreateDashboardHandler(client, config),
             "update_dashboard": UpdateDashboardHandler(client, config),

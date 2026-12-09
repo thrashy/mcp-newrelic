@@ -9,6 +9,7 @@ from newrelic_mcp.handlers.strategies.monitoring import (
     DeploymentsHandler,
     IncidentsHandler,
     InfrastructureHandler,
+    NotificationsHandler,
     QueryNRQLHandler,
 )
 from newrelic_mcp.types import ApiError, PaginatedResult, ToolError
@@ -236,3 +237,21 @@ class TestDeploymentsHandler:
         handler = DeploymentsHandler(mock_client, config)
         result = await handler.handle({}, "1234567")
         assert "Change: Deployment / Basic" in result[0].text
+
+
+class TestNotificationsHandler:
+    async def test_failed_delivery_rendered(self, mock_client, config):
+        mock_client.monitoring.get_notifications.return_value = [
+            {
+                "issueName": "P99 latency",
+                "status": "FAIL",
+                "destinationName": "BigPanda",
+                "destinationType": "WEBHOOK",
+                "workflowName": "P1 APM",
+                "trigger": "INCIDENT_CLOSED",
+            }
+        ]
+        text = (await NotificationsHandler(mock_client, config).handle({"failed_only": True}, "1"))[0].text
+        mock_client.monitoring.get_notifications.assert_called_once_with("1", 24, None, True)
+        assert "Found 1 failed notifications" in text
+        assert "FAIL via BigPanda (WEBHOOK), workflow P1 APM, trigger INCIDENT_CLOSED" in text

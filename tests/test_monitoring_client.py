@@ -250,3 +250,18 @@ class TestGetDeployments:
         client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
         result = await client.get_deployments("1234567", None, 168)
         assert isinstance(result, ApiError)
+
+
+class TestGetNotifications:
+    async def test_filters_by_workflow_and_failure(self):
+        client = _make_client()
+        client._base.query_nrql.return_value = _nrql_response([{"status": "FAIL"}])
+        rows = await client.get_notifications("1234567", 24, "P1 APM", failed_only=True)
+        assert rows == [{"status": "FAIL"}]
+        nrql = client._base.query_nrql.await_args.args[1]
+        assert "FROM NrAiNotification WHERE workflowName = 'P1 APM' AND status != 'SUCCESS' SINCE 24 hours ago" in nrql
+
+    async def test_error_is_returned(self):
+        client = _make_client()
+        client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
+        assert isinstance(await client.get_notifications("1234567"), ApiError)

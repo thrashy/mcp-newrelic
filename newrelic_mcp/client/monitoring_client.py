@@ -222,6 +222,25 @@ class MonitoringClient:
         """Incidents in the window whose latest event is still 'open'"""
         return await self.get_recent_incidents(account_id, hours, open_only=True)
 
+    async def get_notifications(
+        self, account_id: str, hours: int = 24, workflow_name: str | None = None, failed_only: bool = False
+    ) -> list[dict[str, Any]] | ApiError:
+        """Workflow notification attempts (NrAiNotification), most recent first"""
+        filters = []
+        if workflow_name:
+            filters.append(f"workflowName = '{escape_nrql_string(workflow_name)}'")
+        if failed_only:
+            filters.append("status != 'SUCCESS'")
+        where = f"WHERE {' AND '.join(filters)} " if filters else ""
+        query = (
+            "SELECT timestamp, issueName, workflowName, destinationType, destinationName, status, "
+            f"notificationResult, trigger, issueLink FROM NrAiNotification {where}SINCE {hours} hours ago LIMIT 100"
+        )
+        try:
+            return extract_nrql_results(await self._base.query_nrql(account_id, query)) or []
+        except API_ERRORS as e:
+            return handle_api_error("get notifications", e)
+
     async def get_deployments(
         self, account_id: str, app_name: str | None = None, hours: int = 168
     ) -> list[dict[str, Any]] | ApiError:

@@ -505,6 +505,25 @@ def get_monitoring_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="get_alert_notifications",
+            description=(
+                "List workflow notification attempts (NrAiNotification): which issue notified which destination, "
+                "through which workflow, and whether delivery succeeded. Use failed_only to find delivery failures."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "hours": _hours_property(24),
+                    "workflow_name": {"type": "string", "description": "Exact workflow name (optional)"},
+                    "failed_only": {
+                        "type": "boolean",
+                        "description": "Only attempts whose status is not SUCCESS (optional)",
+                        "default": False,
+                    },
+                },
+            },
+        ),
+        Tool(
             name="get_deployments",
             description="Get deployment markers and their impact",
             input_schema={
