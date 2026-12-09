@@ -99,6 +99,42 @@ createdAt
 updatedAt
 """
 
+_SETTING_FIELDS = {
+    "runbook_url": (None, "runbookUrl"),
+    "title_template": (None, "titleTemplate"),
+    "violation_time_limit_seconds": (None, "violationTimeLimitSeconds"),
+    "fill_option": ("signal", "fillOption"),
+    "fill_value": ("signal", "fillValue"),
+    "slide_by": ("signal", "slideBy"),
+    "evaluation_delay": ("signal", "evaluationDelay"),
+    "expiration_duration": ("expiration", "expirationDuration"),
+    "open_violation_on_expiration": ("expiration", "openViolationOnExpiration"),
+    "close_violations_on_expiration": ("expiration", "closeViolationsOnExpiration"),
+    "ignore_on_expected_termination": ("expiration", "ignoreOnExpectedTermination"),
+}
+CONDITION_SETTING_KEYS = tuple(_SETTING_FIELDS)
+
+
+def _apply_settings(
+    condition: dict[str, Any], settings: dict[str, Any] | None, current_expiration: dict[str, Any] | None = None
+) -> None:
+    """Copy optional condition settings (tool argument names) into a NerdGraph condition input.
+
+    Expiration is sent whole, starting from current_expiration, so an update of one flag keeps the others.
+    """
+    for key, value in (settings or {}).items():
+        if value is None or key not in _SETTING_FIELDS:
+            continue
+        section, field = _SETTING_FIELDS[key]
+        if section is None:
+            condition[field] = value
+        elif section == "expiration" and "expiration" not in condition:
+            condition["expiration"] = {k: v for k, v in (current_expiration or {}).items() if v is not None}
+            condition["expiration"][field] = value
+        else:
+            condition.setdefault(section, {})[field] = value
+
+
 _TERM_DEFAULTS = {"operator": "ABOVE", "thresholdDuration": 300, "thresholdOccurrences": "AT_LEAST_ONCE"}
 
 
@@ -173,8 +209,14 @@ class AlertsClient:
         condition_type: str = "STATIC",
         baseline_direction: str | None = None,
         signal_seasonality: str | None = None,
+        warning_threshold: float | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> dict[str, Any] | ApiError:
-        """Create a NRQL alert condition (STATIC threshold or BASELINE anomaly)"""
+        """Create a NRQL alert condition (STATIC threshold or BASELINE anomaly).
+
+        warning_threshold adds a WARNING term next to the priority term; settings takes the optional
+        CONDITION_SETTING_KEYS (runbook, title template, fill, slide-by, loss of signal, ...).
+        """
         if condition_type not in NRQL_CREATE_MUTATIONS:
             return ApiError(f"Creating {condition_type} NRQL conditions is not supported")
         is_baseline = condition_type == "BASELINE"
@@ -229,6 +271,11 @@ class AlertsClient:
             ],
         }
 
+        if warning_threshold is not None:
+            condition_config["terms"].append(
+                {**condition_config["terms"][0], "priority": "WARNING", "threshold": warning_threshold}
+            )
+        _apply_settings(condition_config, settings)
         if description:
             condition_config["description"] = description
         if is_baseline:
@@ -758,6 +805,9 @@ class AlertsClient:
         aggregation_method: str | None = None,
         aggregation_delay: int | None = None,
         aggregation_timer: int | None = None,
+        baseline_direction: str | None = None,
+        signal_seasonality: str | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> dict[str, Any] | ApiError:
         """Update an existing NRQL alert condition (fetch-then-merge for partial updates)."""
         current = await self.get_nrql_condition(account_id, condition_id)
@@ -766,6 +816,8 @@ class AlertsClient:
         condition_type = current.get("type")
         if condition_type not in NRQL_UPDATE_MUTATIONS:
             return ApiError(f"Updating {condition_type} NRQL conditions is not supported")
+        if condition_type != "BASELINE" and (baseline_direction or signal_seasonality):
+            return ApiError("baseline_direction and signal_seasonality only apply to BASELINE conditions")
         mutation_name, input_type = NRQL_UPDATE_MUTATIONS[condition_type]
 
         mutation = f"""
@@ -806,6 +858,11 @@ class AlertsClient:
         signal = _signal_input(aggregation_window, aggregation_method, aggregation_delay, aggregation_timer)
         if signal:
             condition_config["signal"] = signal
+        _apply_settings(condition_config, settings, current.get("expiration"))
+        if baseline_direction:
+            condition_config["baselineDirection"] = baseline_direction
+        if signal_seasonality:
+            condition_config["signalSeasonality"] = signal_seasonality
         term_changes = {
             "threshold": threshold,
             "operator": threshold_operator,

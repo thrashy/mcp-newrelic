@@ -4,9 +4,14 @@ from typing import Any
 
 from mcp.types import TextContent
 
+from ...client.alerts_client import CONDITION_SETTING_KEYS
 from ...types import PaginatedResult
 from ...utils.alert_formatters import format_alert_condition, format_alert_policy, format_workflow
 from .base import ToolHandlerStrategy, make_delete_handler
+
+
+def _condition_settings(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {key: arguments[key] for key in CONDITION_SETTING_KEYS if key in arguments}
 
 
 class CreateAlertPolicyHandler(ToolHandlerStrategy):
@@ -62,6 +67,8 @@ class CreateNRQLConditionHandler(ToolHandlerStrategy):
                 condition_type=arguments.get("condition_type", "STATIC"),
                 baseline_direction=arguments.get("baseline_direction"),
                 signal_seasonality=arguments.get("signal_seasonality"),
+                warning_threshold=arguments.get("warning_threshold"),
+                settings=_condition_settings(arguments),
             ),
             f"creating NRQL condition '{name}'",
         )
@@ -211,6 +218,9 @@ class UpdateNRQLConditionHandler(ToolHandlerStrategy):
                 aggregation_method=arguments.get("aggregation_method"),
                 aggregation_delay=arguments.get("aggregation_delay"),
                 aggregation_timer=arguments.get("aggregation_timer"),
+                baseline_direction=arguments.get("baseline_direction"),
+                signal_seasonality=arguments.get("signal_seasonality"),
+                settings=_condition_settings(arguments),
             ),
             f"updating condition '{condition_id}'",
         )

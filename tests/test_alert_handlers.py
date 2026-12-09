@@ -607,3 +607,13 @@ class TestGetAlertConditionHandler:
         text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
         assert "Critical: above 3 for 60s" in text
         assert "Baseline" not in text
+
+
+class TestConditionSettingsPassThrough:
+    async def test_update_handler_forwards_only_given_settings(self, mock_client, config):
+        mock_client.alerts.update_nrql_condition.return_value = {"id": "c1"}
+        await UpdateNRQLConditionHandler(mock_client, config).handle(
+            {"condition_id": "c1", "runbook_url": "https://rb", "slide_by": 30}, "1"
+        )
+        kwargs = mock_client.alerts.update_nrql_condition.call_args.kwargs
+        assert kwargs["settings"] == {"runbook_url": "https://rb", "slide_by": 30}

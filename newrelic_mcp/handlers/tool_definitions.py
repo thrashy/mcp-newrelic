@@ -190,6 +190,60 @@ _AGGREGATION_SCHEMA: dict[str, Any] = {
     },
 }
 
+_CONDITION_SETTINGS_SCHEMA: dict[str, Any] = {
+    "runbook_url": {"type": "string", "description": "Runbook URL shown on incidents"},
+    "title_template": {"type": "string", "description": "Handlebars template for incident titles"},
+    "violation_time_limit_seconds": {
+        "type": "integer",
+        "description": "Force-close incidents open this long (300-2592000)",
+        "minimum": 300,
+        "maximum": 2592000,
+    },
+    "fill_option": {
+        "type": "string",
+        "description": "How gaps in the signal are filled (STATIC uses fill_value)",
+        "enum": ["NONE", "LAST_VALUE", "STATIC"],
+    },
+    "fill_value": {"type": "number", "description": "Value for fill_option STATIC"},
+    "slide_by": {
+        "type": "integer",
+        "description": "Sliding window step in seconds; a factor of aggregation_window and smaller than it",
+    },
+    "evaluation_delay": {
+        "type": "integer",
+        "description": "Seconds to wait before a new signal starts evaluating (0-7200)",
+        "minimum": 0,
+        "maximum": 7200,
+    },
+    "expiration_duration": {
+        "type": "integer",
+        "description": "Seconds without data before the signal counts as lost (30-172800)",
+        "minimum": 30,
+        "maximum": 172800,
+    },
+    "open_violation_on_expiration": {"type": "boolean", "description": "Open an incident when the signal is lost"},
+    "close_violations_on_expiration": {
+        "type": "boolean",
+        "description": "Close open incidents when the signal is lost",
+    },
+    "ignore_on_expected_termination": {
+        "type": "boolean",
+        "description": "Do not treat an expected termination (e.g. a host shut down cleanly) as signal loss",
+    },
+}
+
+_BASELINE_DIRECTION_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "BASELINE only: which deviations open an incident",
+    "enum": ["LOWER_ONLY", "UPPER_ONLY", "UPPER_AND_LOWER"],
+}
+
+_SIGNAL_SEASONALITY_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "BASELINE only: seasonality the baseline models (default: New Relic picks)",
+    "enum": ["NEW_RELIC_CALCULATION", "HOURLY", "DAILY", "WEEKLY", "NONE"],
+}
+
 _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
     "type": "array",
     "description": "Conditions that define which alerts to mute",
@@ -809,16 +863,8 @@ def get_alert_tools() -> list[Tool]:
                         "default": "STATIC",
                         "enum": ["STATIC", "BASELINE"],
                     },
-                    "baseline_direction": {
-                        "type": "string",
-                        "description": "BASELINE only: which deviations open an incident",
-                        "enum": ["LOWER_ONLY", "UPPER_ONLY", "UPPER_AND_LOWER"],
-                    },
-                    "signal_seasonality": {
-                        "type": "string",
-                        "description": "BASELINE only: seasonality the baseline models (default: New Relic picks)",
-                        "enum": ["NEW_RELIC_CALCULATION", "HOURLY", "DAILY", "WEEKLY", "NONE"],
-                    },
+                    "baseline_direction": _BASELINE_DIRECTION_SCHEMA,
+                    "signal_seasonality": _SIGNAL_SEASONALITY_SCHEMA,
                     "threshold": {
                         "type": "number",
                         "description": "Alert threshold value (BASELINE: standard deviations from the baseline)",
@@ -863,6 +909,13 @@ def get_alert_tools() -> list[Tool]:
                         "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
+                    "warning_threshold": {
+                        "type": "number",
+                        "description": (
+                            "Adds a WARNING term with this threshold and the same operator, duration and occurrences"
+                        ),
+                    },
+                    **_CONDITION_SETTINGS_SCHEMA,
                 },
                 "required": ["policy_id", "name", "nrql_query", "threshold"],
             },
@@ -1068,6 +1121,9 @@ def get_alert_tools() -> list[Tool]:
                         "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
+                    "baseline_direction": _BASELINE_DIRECTION_SCHEMA,
+                    "signal_seasonality": _SIGNAL_SEASONALITY_SCHEMA,
+                    **_CONDITION_SETTINGS_SCHEMA,
                 },
                 "required": ["condition_id"],
             },

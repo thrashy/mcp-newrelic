@@ -609,6 +609,78 @@ class TestUpdateNRQLConditionTerms:
         assert "terms" not in client._base.execute_graphql.call_args.args[1]["condition"]
 
 
+class TestNRQLConditionSettings:
+    async def test_create_sends_settings_and_warning_term(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"alertsNrqlConditionStaticCreate": {"id": "c1"}}}
+        await client.create_nrql_condition(
+            "1234567",
+            "p1",
+            "T",
+            "SELECT 1",
+            10.0,
+            warning_threshold=5.0,
+            settings={
+                "runbook_url": "https://rb",
+                "title_template": "{{conditionName}}",
+                "violation_time_limit_seconds": 86400,
+                "fill_option": "STATIC",
+                "fill_value": 0,
+                "slide_by": 30,
+                "evaluation_delay": 60,
+                "expiration_duration": 600,
+                "close_violations_on_expiration": True,
+            },
+        )
+        condition = client._base.execute_graphql.call_args.args[1]["condition"]
+        assert [(t["priority"], t["threshold"]) for t in condition["terms"]] == [("CRITICAL", 10.0), ("WARNING", 5.0)]
+        assert condition["terms"][1]["thresholdDuration"] == condition["terms"][0]["thresholdDuration"]
+        assert condition["runbookUrl"] == "https://rb"
+        assert condition["titleTemplate"] == "{{conditionName}}"
+        assert condition["violationTimeLimitSeconds"] == 86400
+        assert condition["signal"]["fillOption"] == "STATIC"
+        assert condition["signal"]["fillValue"] == 0
+        assert condition["signal"]["slideBy"] == 30
+        assert condition["signal"]["evaluationDelay"] == 60
+        assert condition["signal"]["aggregationMethod"] == "EVENT_FLOW"
+        assert condition["expiration"] == {"expirationDuration": 600, "closeViolationsOnExpiration": True}
+
+    async def test_update_expiration_keeps_current_flags(self):
+        client = _make_client()
+        current = _condition_response()
+        current["data"]["actor"]["account"]["alerts"]["nrqlCondition"]["expiration"] = {
+            "expirationDuration": 600,
+            "openViolationOnExpiration": True,
+            "closeViolationsOnExpiration": False,
+            "ignoreOnExpectedTermination": None,
+        }
+        client._base.execute_graphql = AsyncMock(side_effect=[current, _update_response()])
+        await client.update_nrql_condition("1234567", "c1", settings={"expiration_duration": 1200})
+        assert client._base.execute_graphql.call_args.args[1]["condition"] == {
+            "expiration": {
+                "expirationDuration": 1200,
+                "openViolationOnExpiration": True,
+                "closeViolationsOnExpiration": False,
+            }
+        }
+
+    async def test_update_baseline_direction(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[_condition_response("BASELINE"), _update_response("alertsNrqlConditionBaselineUpdate")]
+        )
+        await client.update_nrql_condition("1234567", "c1", baseline_direction="UPPER_ONLY", signal_seasonality="DAILY")
+        condition = client._base.execute_graphql.call_args.args[1]["condition"]
+        assert condition == {"baselineDirection": "UPPER_ONLY", "signalSeasonality": "DAILY"}
+
+    async def test_update_baseline_fields_rejected_on_static(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(side_effect=[_condition_response()])
+        result = await client.update_nrql_condition("1234567", "c1", baseline_direction="UPPER_ONLY")
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_awaited_once()
+
+
 class TestDeleteWorkflow:
     async def test_success(self):
         client = _make_client()
