@@ -59,6 +59,9 @@ class CreateNRQLConditionHandler(ToolHandlerStrategy):
                 aggregation_method=arguments.get("aggregation_method", "EVENT_FLOW"),
                 aggregation_delay=arguments.get("aggregation_delay"),
                 aggregation_timer=arguments.get("aggregation_timer"),
+                condition_type=arguments.get("condition_type", "STATIC"),
+                baseline_direction=arguments.get("baseline_direction"),
+                signal_seasonality=arguments.get("signal_seasonality"),
             ),
             f"creating NRQL condition '{name}'",
         )

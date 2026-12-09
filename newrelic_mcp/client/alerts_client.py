@@ -20,6 +20,11 @@ NRQL_UPDATE_MUTATIONS = {
     "BASELINE": ("alertsNrqlConditionBaselineUpdate", "AlertsNrqlConditionUpdateBaselineInput"),
 }
 
+NRQL_CREATE_MUTATIONS = {
+    "STATIC": ("alertsNrqlConditionStaticCreate", "AlertsNrqlConditionStaticInput"),
+    "BASELINE": ("alertsNrqlConditionBaselineCreate", "AlertsNrqlConditionBaselineInput"),
+}
+
 DEFAULT_EVENT_FLOW_DELAY = 120
 
 
@@ -96,32 +101,46 @@ class AlertsClient:
         aggregation_method: str = "EVENT_FLOW",
         aggregation_delay: int | None = None,
         aggregation_timer: int | None = None,
+        condition_type: str = "STATIC",
+        baseline_direction: str | None = None,
+        signal_seasonality: str | None = None,
     ) -> dict[str, Any] | ApiError:
-        """Create a NRQL alert condition"""
-        mutation = """
-        mutation($accountId: Int!, $policyId: ID!, $condition: AlertsNrqlConditionStaticInput!) {
-          alertsNrqlConditionStaticCreate(accountId: $accountId, policyId: $policyId, condition: $condition) {
+        """Create a NRQL alert condition (STATIC threshold or BASELINE anomaly)"""
+        if condition_type not in NRQL_CREATE_MUTATIONS:
+            return ApiError(f"Creating {condition_type} NRQL conditions is not supported")
+        is_baseline = condition_type == "BASELINE"
+        if is_baseline and not baseline_direction:
+            return ApiError("BASELINE conditions need baseline_direction (LOWER_ONLY, UPPER_ONLY, UPPER_AND_LOWER)")
+        if is_baseline and threshold_operator != "ABOVE":
+            return ApiError("BASELINE conditions only accept threshold_operator ABOVE (deviations from the baseline)")
+        mutation_name, input_type = NRQL_CREATE_MUTATIONS[condition_type]
+        baseline_fields = "baselineDirection\n            signalSeasonality" if is_baseline else ""
+
+        mutation = f"""
+        mutation($accountId: Int!, $policyId: ID!, $condition: {input_type}!) {{
+          {mutation_name}(accountId: $accountId, policyId: $policyId, condition: $condition) {{
             id
+            {baseline_fields}
             name
             enabled
-            nrql {
+            nrql {{
               query
-            }
-            signal {
+            }}
+            signal {{
               aggregationWindow
               aggregationMethod
               aggregationDelay
               aggregationTimer
-            }
-            terms {
+            }}
+            terms {{
               operator
               priority
               threshold
               thresholdDuration
               thresholdOccurrences
-            }
-          }
-        }
+            }}
+          }}
+        }}
         """
 
         signal = _signal_input(aggregation_window, aggregation_method, aggregation_delay, aggregation_timer)
@@ -143,11 +162,15 @@ class AlertsClient:
 
         if description:
             condition_config["description"] = description
+        if is_baseline:
+            condition_config["baselineDirection"] = baseline_direction
+            if signal_seasonality:
+                condition_config["signalSeasonality"] = signal_seasonality
 
         return await self._base.execute_mutation(
             mutation,
             {"accountId": int(account_id), "policyId": policy_id, "condition": condition_config},
-            "alertsNrqlConditionStaticCreate",
+            mutation_name,
             "create NRQL condition",
         )
 

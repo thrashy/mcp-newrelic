@@ -465,3 +465,59 @@ class TestDeleteWorkflow:
         }
         result = await client.delete_workflow("1234567", "wf1")
         assert isinstance(result, ApiError)
+
+
+class TestCreateBaselineNRQLCondition:
+    async def test_baseline_uses_baseline_mutation_and_direction(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {"alertsNrqlConditionBaselineCreate": {"id": "c9", "name": "T", "enabled": True}}
+        }
+        result = await client.create_nrql_condition(
+            "1234567",
+            "p1",
+            "T",
+            "SELECT 1",
+            3.0,
+            threshold_duration=600,
+            condition_type="BASELINE",
+            baseline_direction="LOWER_ONLY",
+            signal_seasonality="WEEKLY",
+        )
+        assert result["id"] == "c9"
+        query, variables = client._base.execute_graphql.call_args.args
+        assert "alertsNrqlConditionBaselineCreate" in query
+        assert "AlertsNrqlConditionBaselineInput!" in query
+        assert variables["condition"]["baselineDirection"] == "LOWER_ONLY"
+        assert variables["condition"]["signalSeasonality"] == "WEEKLY"
+
+    async def test_static_sends_no_baseline_fields(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {"alertsNrqlConditionStaticCreate": {"id": "c1", "name": "T", "enabled": True}}
+        }
+        await client.create_nrql_condition("1234567", "p1", "T", "SELECT 1", 1.0)
+        query, variables = client._base.execute_graphql.call_args.args
+        assert "baselineDirection" not in query
+        assert "baselineDirection" not in variables["condition"]
+
+    async def test_baseline_without_direction_is_rejected_before_calling_api(self):
+        client = _make_client()
+        result = await client.create_nrql_condition("1234567", "p1", "T", "SELECT 1", 3.0, condition_type="BASELINE")
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_not_called()
+
+    async def test_baseline_below_operator_is_rejected(self):
+        client = _make_client()
+        result = await client.create_nrql_condition(
+            "1234567",
+            "p1",
+            "T",
+            "SELECT 1",
+            3.0,
+            threshold_operator="BELOW",
+            condition_type="BASELINE",
+            baseline_direction="LOWER_ONLY",
+        )
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_not_called()

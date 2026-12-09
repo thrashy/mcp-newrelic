@@ -765,7 +765,7 @@ def get_alert_tools() -> list[Tool]:
         ),
         Tool(
             name="create_nrql_condition",
-            description="Create a NRQL alert condition",
+            description="Create a NRQL alert condition: a STATIC threshold or a BASELINE anomaly condition",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -773,7 +773,30 @@ def get_alert_tools() -> list[Tool]:
                     "name": {"type": "string", "description": "Name of the alert condition"},
                     "description": {"type": "string", "description": "Description of the alert condition (optional)"},
                     "nrql_query": {"type": "string", "description": "NRQL query for the condition"},
-                    "threshold": {"type": "number", "description": "Alert threshold value"},
+                    "condition_type": {
+                        "type": "string",
+                        "description": (
+                            "STATIC compares against a fixed threshold. BASELINE (anomaly) compares against a "
+                            "learned baseline: threshold is standard deviations (1-1000), threshold_operator must be "
+                            "ABOVE, threshold_duration is 120-86400 and baseline_direction is required."
+                        ),
+                        "default": "STATIC",
+                        "enum": ["STATIC", "BASELINE"],
+                    },
+                    "baseline_direction": {
+                        "type": "string",
+                        "description": "BASELINE only: which deviations open an incident",
+                        "enum": ["LOWER_ONLY", "UPPER_ONLY", "UPPER_AND_LOWER"],
+                    },
+                    "signal_seasonality": {
+                        "type": "string",
+                        "description": "BASELINE only: seasonality the baseline models (default: New Relic picks)",
+                        "enum": ["NEW_RELIC_CALCULATION", "HOURLY", "DAILY", "WEEKLY", "NONE"],
+                    },
+                    "threshold": {
+                        "type": "number",
+                        "description": "Alert threshold value (BASELINE: standard deviations from the baseline)",
+                    },
                     "threshold_operator": {
                         "type": "string",
                         "description": "Threshold operator (ABOVE, BELOW, EQUAL)",
