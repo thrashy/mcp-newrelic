@@ -19,15 +19,21 @@ from ..utils.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
-# Maps NR error codes to actionable hints (mirrors Go client error classification)
-_NRQL_ERROR_HINTS: dict[str, str] = {
-    "NRDB:1109": "Query timed out. Try a shorter time range (e.g. SINCE 1 hour ago), add LIMIT, or narrow with WHERE clauses.",
-    "NRDB:1107005": "Query syntax or function error. Check function names (e.g. use uniqueCount() instead of uniques() for high-cardinality attributes) and attribute types.",
-    "NRDB:1107001": "Invalid NRQL syntax. Verify your SELECT, FROM, WHERE, and FACET clauses.",
-    "NRDB:1107002": "Invalid event type. Check that the FROM clause references a valid event type (e.g. Transaction, Span, Log, Metric).",
-    "NRDB:1107003": "Invalid attribute. The attribute in your query does not exist for this event type.",
-    "NRDB:1107004": "Invalid function. Check the NRQL function name and argument types.",
+_ERROR_CLASS_HINTS: dict[str, str] = {
+    "TIMEOUT": (
+        "Query timed out. Raise `timeout` (up to 120 s), or use a shorter time range "
+        "(e.g. SINCE 1 hour ago), add LIMIT, or narrow with WHERE clauses."
+    ),
+    "SERVER_ERROR": (
+        "NRDB failed to resolve the query; this happens on long windows over large event types. "
+        "Retry, or use a shorter time range."
+    ),
+    "INVALID_INPUT": "Invalid NRQL. Check the syntax, function names and attribute names.",
 }
+
+NRQL_DEFAULT_TIMEOUT_SECONDS = 60
+NRQL_MAX_TIMEOUT_SECONDS = 120
+_HTTP_TIMEOUT_MARGIN_SECONDS = 10
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 _MAX_ATTEMPTS = 3
@@ -63,15 +69,15 @@ class BaseNewRelicClient:
         """Close the underlying HTTP client."""
         await self._http_client.aclose()
 
-    async def _post_with_retry(self, payload: dict[str, Any]) -> httpx.Response:
+    async def _post_with_retry(self, payload: dict[str, Any], timeout: float | None = None) -> httpx.Response:
         """POST to /graphql, retrying rate-limit and transient gateway errors with backoff."""
+        effective_timeout = timeout or self.config.effective_timeout
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
-                response = await self._http_client.post("/graphql", json=payload)
+                response = await self._http_client.post("/graphql", json=payload, timeout=effective_timeout)
             except httpx.TimeoutException as e:
                 raise ValueError(
-                    f"request timed out after {self.config.effective_timeout}s — "
-                    "increase NEW_RELIC_TIMEOUT or narrow the query"
+                    f"request timed out after {effective_timeout}s — increase NEW_RELIC_TIMEOUT or narrow the query"
                 ) from e
             if response.status_code not in _RETRYABLE_STATUS_CODES or attempt == _MAX_ATTEMPTS:
                 return response
@@ -86,9 +92,9 @@ class BaseNewRelicClient:
             await asyncio.sleep(wait)
         raise RuntimeError("unreachable")
 
-    async def _execute_http_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _execute_http_request(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         """Execute HTTP request with common error handling"""
-        response = await self._post_with_retry(payload)
+        response = await self._post_with_retry(payload, timeout)
         response.raise_for_status()
         result: dict[str, Any] = response.json()
 
@@ -98,8 +104,8 @@ class BaseNewRelicClient:
             logger.error("GraphQL errors: %s", safe_errors)
             hint = ""
             if errors and isinstance(errors, list):
-                error_code = errors[0].get("extensions", {}).get("errorCode", "")
-                hint = _NRQL_ERROR_HINTS.get(error_code, "")
+                error_class = (errors[0].get("extensions") or {}).get("errorClass", "")
+                hint = _ERROR_CLASS_HINTS.get(error_class, "")
             msg = f"GraphQL query failed: {safe_errors}"
             if hint:
                 msg += f"\nHint: {hint}"
@@ -129,15 +135,21 @@ class BaseNewRelicClient:
         except API_ERRORS as e:
             return handle_api_error(operation, e)
 
-    async def query_nrql(self, account_id: str, query: str) -> dict[str, Any]:
-        """Execute a NRQL query using GraphQL variables to prevent injection"""
+    async def query_nrql(
+        self, account_id: str, query: str, timeout: int = NRQL_DEFAULT_TIMEOUT_SECONDS
+    ) -> dict[str, Any]:
+        """Execute a NRQL query using GraphQL variables to prevent injection.
+
+        timeout is NRDB's server-side limit in seconds (NerdGraph defaults to 5 when it is omitted).
+        """
         graphql_query = {
             "query": """
-            query($accountId: Int!, $nrqlQuery: Nrql!) {
+            query($accountId: Int!, $nrqlQuery: Nrql!, $timeout: Seconds) {
                 actor {
                     account(id: $accountId) {
-                        nrql(query: $nrqlQuery) {
+                        nrql(query: $nrqlQuery, timeout: $timeout) {
                             results
+                            metadata { messages }
                         }
                     }
                 }
@@ -146,11 +158,13 @@ class BaseNewRelicClient:
             "variables": {
                 "accountId": int(account_id),
                 "nrqlQuery": query,
+                "timeout": timeout,
             },
         }
 
         logger.debug("Executing NRQL query: %s", query)
-        result = await self._execute_http_request(graphql_query)
+        http_timeout = max(self.config.effective_timeout, timeout + _HTTP_TIMEOUT_MARGIN_SECONDS)
+        result = await self._execute_http_request(graphql_query, http_timeout)
         logger.debug("Query result: %s", str(result)[:_DEBUG_LOG_MAX_CHARS])
         return result
 

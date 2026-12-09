@@ -96,6 +96,21 @@ class TestQueryNrql:
         assert "variables" in payload
         assert payload["variables"]["accountId"] == 1234567
         assert payload["variables"]["nrqlQuery"] == "SELECT count(*) FROM Transaction"
+        assert payload["variables"]["timeout"] == 60
+        assert "timeout: $timeout" in payload["query"]
+        assert "metadata { messages }" in payload["query"]
+
+    async def test_http_timeout_outlasts_nrdb_timeout(self):
+        client = BaseNewRelicClient(_make_config(timeout=30))
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"data": {"actor": {"account": {"nrql": {"results": []}}}}}
+        mock_response.raise_for_status = MagicMock()
+        client._http_client.post = AsyncMock(return_value=mock_response)
+
+        await client.query_nrql("1234567", "SELECT count(*) FROM Transaction", timeout=120)
+
+        assert client._http_client.post.call_args.kwargs["timeout"] == 130
+        assert client._http_client.post.call_args.kwargs["json"]["variables"]["timeout"] == 120
 
 
 class TestExecuteGraphql:
@@ -219,7 +234,24 @@ class TestExecuteHttpRequestErrorHints:
         mock_response.raise_for_status = MagicMock()
         client._http_client.post = AsyncMock(return_value=mock_response)
 
-        with pytest.raises(ValueError, match="shorter time range"):
+        with pytest.raises(ValueError, match="Raise `timeout`"):
+            await client._execute_http_request({"query": "test"})
+
+    async def test_nrql_server_error_suggests_retry_not_syntax(self):
+        client = BaseNewRelicClient(_make_config())
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "errors": [
+                {
+                    "message": "An error occurred resolving this field",
+                    "extensions": {"errorClass": "SERVER_ERROR", "errorCode": "NRDB:1107005"},
+                }
+            ]
+        }
+        mock_response.raise_for_status = MagicMock()
+        client._http_client.post = AsyncMock(return_value=mock_response)
+
+        with pytest.raises(ValueError, match="Retry, or use a shorter time range"):
             await client._execute_http_request({"query": "test"})
 
     async def test_nrql_syntax_error_includes_hint(self):
@@ -228,15 +260,15 @@ class TestExecuteHttpRequestErrorHints:
         mock_response.json.return_value = {
             "errors": [
                 {
-                    "message": "An error occurred",
-                    "extensions": {"errorClass": "SERVER_ERROR", "errorCode": "NRDB:1107005"},
+                    "message": "NRQL Syntax Error: Error at line 1 position 16",
+                    "extensions": {"errorClass": "INVALID_INPUT", "errorCode": "NRDB:1102004"},
                 }
             ]
         }
         mock_response.raise_for_status = MagicMock()
         client._http_client.post = AsyncMock(return_value=mock_response)
 
-        with pytest.raises(ValueError, match="uniqueCount"):
+        with pytest.raises(ValueError, match="Invalid NRQL"):
             await client._execute_http_request({"query": "test"})
 
     async def test_unknown_error_code_no_hint(self):

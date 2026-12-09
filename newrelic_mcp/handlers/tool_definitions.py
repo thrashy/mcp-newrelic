@@ -354,6 +354,13 @@ def get_monitoring_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "NRQL query to execute"},
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Seconds NRDB may run the query before failing with a timeout (default 60)",
+                        "default": 60,
+                        "minimum": 5,
+                        "maximum": 120,
+                    },
                     "account_id": {
                         "type": "string",
                         "description": "New Relic account ID (optional, uses default if not provided)",

@@ -5,6 +5,7 @@ from typing import Any
 
 from mcp.types import TextContent
 
+from ...client.base_client import NRQL_DEFAULT_TIMEOUT_SECONDS
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -14,12 +15,14 @@ class QueryNRQLHandler(ToolHandlerStrategy):
 
     async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
         query = InputValidator.validate_nrql_query(arguments["query"])
-        result = await self.client.query_nrql(account_id, query)
-        return [
-            TextContent(
-                type="text", text=f"NRQL Query Results:\n```json\n{json.dumps(result, indent=2, default=str)}\n```"
-            )
-        ]
+        timeout = InputValidator.validate_nrql_timeout(arguments.get("timeout", NRQL_DEFAULT_TIMEOUT_SECONDS))
+        result = await self.client.query_nrql(account_id, query, timeout)
+        text = f"NRQL Query Results:\n```json\n{json.dumps(result, indent=2, default=str)}\n```"
+        nrql = (((result.get("data") or {}).get("actor") or {}).get("account") or {}).get("nrql") or {}
+        messages = (nrql.get("metadata") or {}).get("messages") or []
+        if messages:
+            text += "\nNRDB messages:\n" + "\n".join(f"- {m}" for m in messages)
+        return [TextContent(type="text", text=text)]
 
 
 def _format_source(metrics: dict[str, Any]) -> str:

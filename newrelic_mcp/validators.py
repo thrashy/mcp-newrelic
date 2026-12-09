@@ -73,3 +73,10 @@ class InputValidator:
             raise ValidationError("Time range cannot exceed 1 year")
 
         return hours
+
+    @staticmethod
+    def validate_nrql_timeout(timeout: int) -> int:
+        """Validate the NRDB query timeout, which NerdGraph accepts between 5 and 120 seconds"""
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 5 <= timeout <= 120:
+            raise ValidationError("NRQL timeout must be an integer between 5 and 120 seconds")
+        return timeout

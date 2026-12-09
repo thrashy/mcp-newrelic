@@ -26,6 +26,24 @@ class TestQueryNRQLHandler:
         assert "NRQL Query Results" in result[0].text
         mock_client.query_nrql.assert_called_once()
 
+    async def test_passes_timeout_and_surfaces_nrdb_messages(self, mock_client, config):
+        mock_client.query_nrql.return_value = {
+            "data": {"actor": {"account": {"nrql": {"results": [], "metadata": {"messages": ["Results truncated"]}}}}}
+        }
+        handler = QueryNRQLHandler(mock_client, config)
+
+        result = await handler.handle({"query": "SELECT count(*) FROM Transaction", "timeout": 90}, "1234567")
+
+        assert mock_client.query_nrql.call_args.args == ("1234567", "SELECT count(*) FROM Transaction", 90)
+        assert "NRDB messages:\n- Results truncated" in result[0].text
+
+    @pytest.mark.parametrize("timeout", [4, 121, "60", True])
+    async def test_out_of_range_timeout_rejected(self, mock_client, config, timeout):
+        handler = QueryNRQLHandler(mock_client, config)
+        with pytest.raises(ValidationError):
+            await handler.handle({"query": "SELECT count(*) FROM Transaction", "timeout": timeout}, "1234567")
+        mock_client.query_nrql.assert_not_called()
+
     async def test_invalid_query_returns_error(self, mock_client, config):
         handler = QueryNRQLHandler(mock_client, config)
         with pytest.raises(ValidationError):
