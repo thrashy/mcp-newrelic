@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 from newrelic_mcp.client.monitoring_client import MonitoringClient
-from newrelic_mcp.types import ApiError
+from newrelic_mcp.types import ApiError, PaginatedResult
 
 
 def _make_client() -> MonitoringClient:
@@ -45,41 +45,36 @@ class TestGetApplications:
 
 
 class TestGetRecentIncidents:
-    async def test_returns_incidents(self):
-        client = _make_client()
-        client._base.query_nrql.return_value = _nrql_response([{"title": "Incident 1"}])
-        incidents = await client.get_recent_incidents("1234567", 24)
-        assert len(incidents) == 1
-        assert incidents[0]["title"] == "Incident 1"
-
-    async def test_fallback_on_error(self):
+    async def test_one_row_per_incident_with_total(self):
         client = _make_client()
         client._base.query_nrql = AsyncMock(
-            side_effect=[ValueError("NrAiIncident fail"), _nrql_response([{"title": "Alert fallback"}])]
+            side_effect=[_nrql_response([{"incidentId": "a", "title": "Incident 1"}]), _nrql_response([{"total": 7}])]
         )
-        incidents = await client.get_recent_incidents("1234567", 24)
-        assert len(incidents) == 1
-        assert incidents[0]["title"] == "Alert fallback"
+        result = await client.get_recent_incidents("1234567", 24)
+        assert isinstance(result, PaginatedResult)
+        assert result.items[0]["title"] == "Incident 1"
+        assert result.total_count == 7
+        nrql = client._base.query_nrql.await_args_list[0].args[1]
+        assert nrql.startswith("SELECT max(timestamp) AS 'lastSeen'")
+        assert "FACET incidentId LIMIT 50" in nrql
+        for field in ["conditionId", "conditionName", "policyName", "muted", "closeCause", "durationSeconds"]:
+            assert f"latest({field})" in nrql
+        assert "uniqueCount(incidentId)" in client._base.query_nrql.await_args_list[1].args[1]
 
     async def test_scopes_to_entity_name(self):
         client = _make_client()
         client._base.query_nrql.return_value = _nrql_response([])
         await client.get_recent_incidents("1234567", 24, "MyApp")
         nrql = client._base.query_nrql.await_args.args[1]
-        assert "entity.name = 'MyApp'" in nrql
-        assert "targetName = 'MyApp'" in nrql
+        assert "AND (entity.name = 'MyApp' OR targetName = 'MyApp')" in nrql
 
-    async def test_unscoped_has_no_where(self):
+    async def test_query_failure_is_an_error_not_an_empty_list(self):
         client = _make_client()
-        client._base.query_nrql.return_value = _nrql_response([])
-        await client.get_recent_incidents("1234567", 24)
-        assert "WHERE" not in client._base.query_nrql.await_args.args[1]
-
-    async def test_both_queries_fail(self):
-        client = _make_client()
-        client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
+        client._base.query_nrql = AsyncMock(side_effect=ValueError("NRDB timeout"))
         result = await client.get_recent_incidents("1234567", 24)
         assert isinstance(result, ApiError)
+        assert "NRDB timeout" in result.message
+        assert client._base.query_nrql.await_count == 1
 
 
 class TestGetErrorMetrics:
@@ -195,21 +190,17 @@ class TestGetInfrastructureHosts:
 
 
 class TestGetAlertViolations:
-    async def test_returns_violations(self):
+    async def test_keeps_only_open_incidents(self):
         client = _make_client()
-        client._base.query_nrql.return_value = _nrql_response([{"title": "High CPU", "state": "ACTIVATED"}])
-        violations = await client.get_alert_violations("1234567", 24)
-        assert len(violations) == 1
-
-    async def test_fallback_on_error(self):
-        client = _make_client()
-        client._base.query_nrql = AsyncMock(
-            side_effect=[ValueError("fail"), _nrql_response([{"title": "Alert event"}])]
+        client._base.query_nrql.return_value = _nrql_response(
+            [{"incidentId": "a", "state": "open"}, {"incidentId": "b", "state": "close"}]
         )
-        violations = await client.get_alert_violations("1234567", 24)
-        assert len(violations) == 1
+        result = await client.get_alert_violations("1234567", 24)
+        assert [r["incidentId"] for r in result.items] == ["a"]
+        assert result.total_count == 1
+        assert "LIMIT MAX" in client._base.query_nrql.await_args.args[1]
 
-    async def test_both_fail(self):
+    async def test_query_failure_is_an_error(self):
         client = _make_client()
         client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
         result = await client.get_alert_violations("1234567", 24)

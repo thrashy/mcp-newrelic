@@ -33,14 +33,14 @@ class TestReadResource:
         assert "1 applications found" in result
 
     async def test_incidents(self, mock_client, config):
-        mock_client.monitoring.get_recent_incidents.return_value = [
-            {"title": "CPU Spike", "state": "ACTIVATED", "timestamp": "2026-01-01"}
-        ]
+        mock_client.monitoring.get_recent_incidents.return_value = PaginatedResult(
+            items=[{"title": "CPU Spike", "state": "open", "lastSeen": 1700000000000}]
+        )
         handler = ResourceHandlers(mock_client, config)
         result = await handler.read_resource("newrelic://incidents/recent")
 
         assert "CPU Spike" in result
-        assert "ACTIVATED" in result
+        assert "open" in result
 
     async def test_dashboards(self, mock_client, config):
         mock_client.dashboards.get_dashboards.return_value = PaginatedResult(

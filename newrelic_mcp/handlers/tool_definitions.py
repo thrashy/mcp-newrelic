@@ -401,7 +401,10 @@ def get_monitoring_tools() -> list[Tool]:
         ),
         Tool(
             name="get_incidents",
-            description="Get recent incidents from New Relic",
+            description=(
+                "List alert incidents (NrAiIncident) opened or closed in the window, one row per incident, most "
+                "recent first (up to 50), with condition, policy, muted state and close cause"
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -425,7 +428,10 @@ def get_monitoring_tools() -> list[Tool]:
         ),
         Tool(
             name="get_alert_violations",
-            description="Get recent alert violations and incidents",
+            description=(
+                "List incidents that are still open, among those opened or updated in the window "
+                "(the open subset of get_incidents)"
+            ),
             input_schema={
                 "type": "object",
                 "properties": {"hours": _hours_property(24)},

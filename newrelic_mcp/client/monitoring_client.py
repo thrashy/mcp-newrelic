@@ -7,7 +7,7 @@ Handles applications, performance metrics, error tracking, and infrastructure mo
 import logging
 from typing import Any
 
-from ..types import ApiError
+from ..types import ApiError, PaginatedResult
 from ..utils.error_handling import API_ERRORS, handle_api_error
 from ..utils.graphql_helpers import escape_nrql_string, extract_nrql_results
 from .base_client import BaseNewRelicClient
@@ -16,6 +16,32 @@ logger = logging.getLogger(__name__)
 
 OTEL_HTTP_DURATION = "http.server.request.duration"
 OTEL_HTTP_ERROR = "http.response.status_code >= 500 OR error.type IS NOT NULL"
+
+INCIDENT_LIMIT = 50
+# max(timestamp) comes first because NRQL orders facets by the first aggregate.
+_INCIDENT_SELECT = ", ".join(
+    [
+        "max(timestamp) AS 'lastSeen'",
+        "min(openTime) AS 'openTime'",
+        "latest(event) AS 'state'",
+        *(
+            f"latest({attribute}) AS '{alias}'"
+            for attribute, alias in [
+                ("title", "title"),
+                ("priority", "priority"),
+                ("entity.name", "entityName"),
+                ("targetName", "targetName"),
+                ("conditionName", "conditionName"),
+                ("conditionId", "conditionId"),
+                ("policyName", "policyName"),
+                ("muted", "muted"),
+                ("closeCause", "closeCause"),
+                ("durationSeconds", "durationSeconds"),
+                ("incidentLink", "incidentLink"),
+            ]
+        ),
+    ]
+)
 
 
 class MonitoringClient:
@@ -76,19 +102,38 @@ class MonitoringClient:
             return handle_api_error("get applications", e)
 
     async def get_recent_incidents(
-        self, account_id: str, hours: int = 24, app_name: str | None = None
-    ) -> list[dict[str, Any]] | ApiError:
-        """Get recent incidents, optionally scoped to one entity"""
-        where = ""
+        self, account_id: str, hours: int = 24, app_name: str | None = None, *, open_only: bool = False
+    ) -> PaginatedResult | ApiError:
+        """One row per incident opened or closed in the window, most recent first.
+
+        total_count counts the matching incidents (open ones only, with open_only) so callers can tell rows were cut.
+        """
+        where = "WHERE event IN ('open', 'close')"
         if app_name:
             safe_name = escape_nrql_string(app_name)
-            where = f"WHERE entity.name = '{safe_name}' OR targetName = '{safe_name}' "
-        return await self._query_nrql_with_fallback(
-            account_id,
-            f"SELECT * FROM NrAiIncident {where}SINCE {hours} hours ago LIMIT 50",
-            f"SELECT * FROM Alert {where}SINCE {hours} hours ago LIMIT 50",
-            "get incidents",
-        )
+            where += f" AND (entity.name = '{safe_name}' OR targetName = '{safe_name}')"
+        window = f"FROM NrAiIncident {where} SINCE {hours} hours ago"
+        # ponytail: open_only filters the newest 5000 incidents client-side; NRQL has no HAVING on latest(event)
+        limit = "MAX" if open_only else INCIDENT_LIMIT
+        try:
+            rows = extract_nrql_results(
+                await self._base.query_nrql(
+                    account_id, f"SELECT {_INCIDENT_SELECT} {window} FACET incidentId LIMIT {limit}"
+                )
+            )
+            totals = (
+                []
+                if open_only
+                else extract_nrql_results(
+                    await self._base.query_nrql(account_id, f"SELECT uniqueCount(incidentId) AS 'total' {window}")
+                )
+            )
+        except API_ERRORS as e:
+            return handle_api_error("get incidents", e)
+        if open_only:
+            open_rows = [r for r in rows if r.get("state") == "open"]
+            return PaginatedResult(items=open_rows[:INCIDENT_LIMIT], total_count=len(open_rows))
+        return PaginatedResult(items=rows, total_count=totals[0].get("total") if totals else None)
 
     async def get_error_metrics(self, account_id: str, app_name: str, hours: int = 1) -> dict[str, Any] | ApiError:
         """Get error metrics for an OpenTelemetry service or APM application"""
@@ -173,14 +218,9 @@ class MonitoringClient:
             "get infrastructure hosts",
         )
 
-    async def get_alert_violations(self, account_id: str, hours: int = 24) -> list[dict[str, Any]] | ApiError:
-        """Get recent alert violations"""
-        return await self._query_nrql_with_fallback(
-            account_id,
-            (f"SELECT * FROM NrAiIncident WHERE event IN ('open', 'close') SINCE {hours} hours ago LIMIT 50"),
-            f"SELECT * FROM AlertEvent SINCE {hours} hours ago LIMIT 50",
-            "get alert violations",
-        )
+    async def get_alert_violations(self, account_id: str, hours: int = 24) -> PaginatedResult | ApiError:
+        """Incidents in the window whose latest event is still 'open'"""
+        return await self.get_recent_incidents(account_id, hours, open_only=True)
 
     async def get_deployments(
         self, account_id: str, app_name: str | None = None, hours: int = 168

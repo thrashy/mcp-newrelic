@@ -98,10 +98,10 @@ class ResourceHandlers:
         result = await self.client.monitoring.get_recent_incidents(account_id)
         if isinstance(result, ApiError):
             return format_resource_error(result, "Recent Incidents")
-        return f"# Recent Incidents\n\n{len(result)} incidents found:\n\n" + "\n".join(
+        return f"# Recent Incidents\n\n{len(result.items)} incidents found:\n\n" + "\n".join(
             [
-                f"- **{inc.get('title', 'Unknown')}** - {inc.get('state', 'Unknown')} - {inc.get('timestamp', 'Unknown')}"
-                for inc in result
+                f"- **{inc.get('title', 'Unknown')}** - {inc.get('state', 'Unknown')} - {inc.get('lastSeen', 'Unknown')}"
+                for inc in result.items
             ]
         )
 
