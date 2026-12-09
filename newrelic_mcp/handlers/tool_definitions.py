@@ -198,7 +198,10 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
         "properties": {
             "attribute": {
                 "type": "string",
-                "description": "Alert attribute (policyId, policyName, conditionId, conditionName, entity.name, entity.type)",
+                "description": (
+                    "Incident attribute: accountId, conditionId, conditionName, conditionRunbookUrl, conditionType, "
+                    "entity.guid, nrqlEventType, nrqlQuery, policyId, policyName, product, targetName or tags.<NAME>"
+                ),
             },
             "operator": {
                 "type": "string",
@@ -209,7 +212,7 @@ _MUTING_RULE_CONDITIONS_SCHEMA: dict[str, Any] = {
                     "IN",
                     "NOT_IN",
                     "CONTAINS",
-                    "DOES_NOT_CONTAIN",
+                    "NOT_CONTAINS",
                     "ENDS_WITH",
                     "NOT_ENDS_WITH",
                     "STARTS_WITH",
@@ -812,16 +815,19 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "threshold_operator": {
                         "type": "string",
-                        "description": "Threshold operator (ABOVE, BELOW, EQUAL)",
+                        "description": "How the query result is compared with the threshold",
                         "default": "ABOVE",
-                        "enum": ["ABOVE", "BELOW", "EQUAL"],
+                        "enum": ["ABOVE", "ABOVE_OR_EQUALS", "BELOW", "BELOW_OR_EQUALS", "EQUALS", "NOT_EQUALS"],
                     },
                     "threshold_duration": {
                         "type": "integer",
-                        "description": "Duration in seconds for threshold breach (60-7200)",
+                        "description": (
+                            "Seconds the threshold must be breached, a multiple of aggregation_window "
+                            "(STATIC 60-86400, BASELINE 120-86400)"
+                        ),
                         "default": 300,
                         "minimum": 60,
-                        "maximum": 7200,
+                        "maximum": 86400,
                     },
                     "threshold_occurrences": {
                         "type": "string",
@@ -841,10 +847,10 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "aggregation_window": {
                         "type": "integer",
-                        "description": "Aggregation window in seconds (30-1200)",
+                        "description": "Aggregation window in seconds (30 s to 6 h)",
                         "default": 60,
                         "minimum": 30,
-                        "maximum": 1200,
+                        "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
                 },
@@ -861,7 +867,22 @@ def get_alert_tools() -> list[Tool]:
                     "type": {
                         "type": "string",
                         "description": "Type of destination (EMAIL, WEBHOOK, SLACK, etc.)",
-                        "enum": ["EMAIL", "WEBHOOK", "SLACK", "PAGERDUTY", "SERVICE_NOW"],
+                        "enum": [
+                            "EMAIL",
+                            "EVENT_BRIDGE",
+                            "JIRA",
+                            "MICROSOFT_TEAMS",
+                            "MOBILE_PUSH",
+                            "PAGERDUTY_ACCOUNT_INTEGRATION",
+                            "PAGERDUTY_SERVICE_INTEGRATION",
+                            "SERVICE_NOW",
+                            "SERVICE_NOW_APP",
+                            "SLACK",
+                            "SLACK_COLLABORATION",
+                            "SLACK_LEGACY",
+                            "WEBHOOK",
+                            "WORKFLOW_AUTOMATION",
+                        ],
                     },
                     "properties": {
                         "type": "object",
@@ -888,7 +909,24 @@ def get_alert_tools() -> list[Tool]:
                     "type": {
                         "type": "string",
                         "description": "Channel type (EMAIL, WEBHOOK, SLACK, etc.)",
-                        "enum": ["EMAIL", "WEBHOOK", "SLACK", "PAGERDUTY", "SERVICE_NOW"],
+                        "enum": [
+                            "EMAIL",
+                            "EVENT_BRIDGE",
+                            "JIRA_CLASSIC",
+                            "JIRA_NEXTGEN",
+                            "MICROSOFT_TEAMS",
+                            "MOBILE_PUSH",
+                            "PAGERDUTY_ACCOUNT_INTEGRATION",
+                            "PAGERDUTY_SERVICE_INTEGRATION",
+                            "SERVICENOW_EVENTS",
+                            "SERVICENOW_INCIDENTS",
+                            "SERVICE_NOW_APP",
+                            "SLACK",
+                            "SLACK_COLLABORATION",
+                            "SLACK_LEGACY",
+                            "WEBHOOK",
+                            "WORKFLOW_AUTOMATION",
+                        ],
                     },
                     "properties": {
                         "type": "object",
@@ -981,13 +1019,13 @@ def get_alert_tools() -> list[Tool]:
                     "threshold_operator": {
                         "type": "string",
                         "description": "New threshold operator (optional)",
-                        "enum": ["ABOVE", "BELOW", "EQUAL"],
+                        "enum": ["ABOVE", "ABOVE_OR_EQUALS", "BELOW", "BELOW_OR_EQUALS", "EQUALS", "NOT_EQUALS"],
                     },
                     "threshold_duration": {
                         "type": "integer",
-                        "description": "New threshold duration in seconds (optional)",
+                        "description": "New threshold duration in seconds, a multiple of aggregation_window (optional)",
                         "minimum": 60,
-                        "maximum": 7200,
+                        "maximum": 86400,
                     },
                     "threshold_occurrences": {
                         "type": "string",
@@ -1005,9 +1043,9 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "aggregation_window": {
                         "type": "integer",
-                        "description": "New aggregation window in seconds (30-1200, optional)",
+                        "description": "New aggregation window in seconds (30 s to 6 h, optional)",
                         "minimum": 30,
-                        "maximum": 1200,
+                        "maximum": 21600,
                     },
                     **_AGGREGATION_SCHEMA,
                 },
@@ -1117,7 +1155,7 @@ def get_alert_tools() -> list[Tool]:
                 "Create a muting rule to suppress alert notifications during scheduled windows. "
                 "Use conditions to match specific policies, condition names, or entity attributes. "
                 "Use schedule for recurring windows (DAILY, WEEKLY). "
-                "Condition attributes: policyId, policyName, conditionId, conditionName, entity.name, entity.type."
+                "Condition attributes: policyId, policyName, conditionId, conditionName, entity.guid, targetName, tags.<NAME>."
             ),
             input_schema={
                 "type": "object",
