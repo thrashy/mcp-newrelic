@@ -216,11 +216,11 @@ class AlertsClient:
                 value
               }
             }
-            errors {
-              ... on AiNotificationsResponseError {
-                description
-                type
-              }
+            error {
+              ... on AiNotificationsResponseError { description type details }
+              ... on AiNotificationsSuggestionError { description type details }
+              ... on AiNotificationsDataValidationError { details fields { field message } }
+              ... on AiNotificationsConstraintsError { constraints { name dependencies } }
             }
           }
         }
@@ -272,11 +272,11 @@ class AlertsClient:
                 value
               }
             }
-            errors {
-              ... on AiNotificationsResponseError {
-                description
-                type
-              }
+            error {
+              ... on AiNotificationsResponseError { description type details }
+              ... on AiNotificationsSuggestionError { description type details }
+              ... on AiNotificationsDataValidationError { details fields { field message } }
+              ... on AiNotificationsConstraintsError { constraints { name dependencies } }
             }
           }
         }

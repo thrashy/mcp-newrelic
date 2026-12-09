@@ -581,3 +581,36 @@ class TestCreateBaselineNRQLCondition:
         )
         assert isinstance(result, ApiError)
         client._base.execute_graphql.assert_not_called()
+
+
+class TestCreateNotificationErrors:
+    async def test_destination_validation_error_is_returned(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {
+                "aiNotificationsCreateDestination": {
+                    "destination": None,
+                    "error": {"details": "Invalid input", "fields": [{"field": "email", "message": "invalid"}]},
+                }
+            }
+        }
+        result = await client.create_notification_destination("1234567", "d", "EMAIL", {"email": "x"})
+        assert isinstance(result, ApiError)
+        assert "email: invalid" in result.message
+        mutation = client._base.execute_graphql.call_args.args[0]
+        assert "AiNotificationsDataValidationError" in mutation
+        assert "errors {" not in mutation
+
+    async def test_channel_response_error_is_returned(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {
+                "aiNotificationsCreateChannel": {
+                    "channel": None,
+                    "error": {"type": "INVALID_PARAMETER", "description": "bad destination", "details": ""},
+                }
+            }
+        }
+        result = await client.create_notification_channel("1234567", "c", "d1", "EMAIL")
+        assert isinstance(result, ApiError)
+        assert "INVALID_PARAMETER; bad destination" in result.message
