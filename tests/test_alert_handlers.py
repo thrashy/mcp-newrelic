@@ -617,3 +617,11 @@ class TestConditionSettingsPassThrough:
         )
         kwargs = mock_client.alerts.update_nrql_condition.call_args.kwargs
         assert kwargs["settings"] == {"runbook_url": "https://rb", "slide_by": 30}
+
+
+class TestGetAlertConditionPolicyName:
+    async def test_shows_policy_name(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {"id": "c1", "name": "T", "type": "STATIC", "policyId": 7}
+        mock_client.alerts.get_alert_policies.return_value = PaginatedResult(items=[{"id": 7, "name": "[Team] Policy"}])
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        assert "Policy: [Team] Policy" in text

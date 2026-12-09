@@ -3,7 +3,24 @@
 Used by both the tool handlers and the MCP resource handlers.
 """
 
+from datetime import UTC, datetime
 from typing import Any
+
+
+def format_epoch_ms(value: Any) -> str:
+    """Render a New Relic epoch-milliseconds timestamp as UTC; pass anything else through."""
+    try:
+        millis = float(value)
+    except (TypeError, ValueError):
+        return str(value) if value not in (None, "") else "Unknown"
+    return datetime.fromtimestamp(millis / 1000, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def format_number(value: Any) -> str:
+    """Render NRQL floats that hold whole numbers (IDs, seconds) without a trailing .0."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value) if value not in (None, "") else "?"
 
 
 def format_alert_policy(policy: dict[str, Any]) -> str:

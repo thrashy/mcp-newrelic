@@ -4,6 +4,7 @@ from typing import Any
 
 from mcp.types import TextContent
 
+from ...client import NewRelicClient
 from ...client.alerts_client import CONDITION_SETTING_KEYS
 from ...types import PaginatedResult
 from ...utils.alert_formatters import format_alert_condition, format_alert_policy, format_workflow
@@ -275,6 +276,20 @@ class DeleteWorkflowHandler(ToolHandlerStrategy):
         return self._create_success_response(f"Workflow '{workflow_id}' deleted successfully.")
 
 
+async def _add_policy_names(client: NewRelicClient, account_id: str, conditions: list[dict[str, Any]]) -> None:
+    if not any(c.get("policyId") for c in conditions):
+        return
+    policies = await client.alerts.get_alert_policies(account_id)
+    policy_map = (
+        {str(p["id"]): p.get("name", "Unknown") for p in policies.items}
+        if isinstance(policies, PaginatedResult)
+        else {}
+    )
+    for condition in conditions:
+        pid = str(condition.get("policyId", ""))
+        condition["policyName"] = policy_map.get(pid, f"Policy {pid}")
+
+
 class ListAlertConditionsHandler(ToolHandlerStrategy):
     """Handler for listing alert conditions"""
 
@@ -287,16 +302,8 @@ class ListAlertConditionsHandler(ToolHandlerStrategy):
             account_id, policy_id, name=name, query=query, name_like=arguments.get("name_like")
         )
 
-        # Resolve policy IDs to names
         if isinstance(result, PaginatedResult) and result.items:
-            policy_ids = {c.get("policyId") for c in result.items if c.get("policyId")}
-            if policy_ids:
-                policies_result = await self.client.alerts.get_alert_policies(account_id)
-                if isinstance(policies_result, PaginatedResult) and policies_result.items:
-                    policy_map = {str(p["id"]): p.get("name", "Unknown") for p in policies_result.items}
-                    for condition in result.items:
-                        pid = str(condition.get("policyId", ""))
-                        condition["policyName"] = policy_map.get(pid, f"Policy {pid}")
+            await _add_policy_names(self.client, account_id, result.items)
 
         scope = f" for policy {policy_id}" if policy_id else ""
         return self._handle_list_response(
@@ -317,7 +324,7 @@ class GetAlertConditionHandler(ToolHandlerStrategy):
             await self.client.alerts.get_nrql_condition(account_id, condition_id),
             f"getting condition '{condition_id}'",
         )
-        condition.setdefault("policyName", f"Policy {condition.get('policyId', 'Unknown')}")
+        await _add_policy_names(self.client, account_id, [condition])
         return self._create_success_response(format_alert_condition(condition))
 
 

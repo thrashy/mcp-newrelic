@@ -5,7 +5,8 @@ from typing import Any
 
 from mcp.types import TextContent
 
-from ...types import ToolError
+from ...types import ApiError, ToolError
+from ...utils.alert_formatters import format_epoch_ms
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -168,8 +169,8 @@ class GetEntityHandler(ToolHandlerStrategy):
         if violations:
             parts.append(f"  Recent alert violations ({len(violations)}):")
             parts.extend(
-                f"    {v.get('level') or v.get('alertSeverity')} {v.get('label')} "
-                f"(opened {v.get('openedAt')}, {'closed ' + str(v['closedAt']) if v.get('closedAt') else 'open'})"
+                f"    {v.get('alertSeverity') or 'UNKNOWN'} {v.get('label')} (opened {format_epoch_ms(v.get('openedAt'))}, "
+                f"{'closed ' + format_epoch_ms(v['closedAt']) if v.get('closedAt') else 'open'})"
                 for v in violations
             )
         related = (e.get("relatedEntities") or {}).get("results") or []
@@ -285,18 +286,34 @@ class DeleteTagValuesHandler(ToolHandlerStrategy):
         )
 
 
+_DEFAULT_SLI_LIMIT = 50
+_MAX_SLI_LIMIT = 500
+
+
 class ListServiceLevelsHandler(ToolHandlerStrategy):
     """Handler for listing service levels (SLOs/SLIs)"""
 
-    async def handle(self, _arguments: dict[str, Any], account_id: str) -> list[TextContent]:
+    async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
         result = await self.client.entities.list_service_levels(account_id)
-        return self._handle_list_response(
-            result,
+        if isinstance(result, ApiError):
+            raise ToolError(f"listing service levels: {result.message}")
+        name = (arguments.get("name") or "").lower()
+        limit = max(1, min(int(arguments.get("limit", _DEFAULT_SLI_LIMIT)), _MAX_SLI_LIMIT))
+        matches = [s for s in result if name in (s.get("name") or "").lower()]
+        scope = f" matching '{arguments['name']}'" if name else ""
+        response = self._handle_list_response(
+            matches[:limit],
             error_context="listing service levels",
-            empty_message="No service level indicators found.",
-            item_noun="service level indicator(s)",
+            empty_message=f"No service level indicators found{scope}.",
+            item_noun=f"service level indicator(s){scope}",
             format_item=self._format_sli,
         )
+        if len(matches) > limit:
+            response[0].text = (
+                f"Showing {limit} of {len(matches)} service level indicators{scope}; "
+                "narrow with name or raise limit.\n\n" + response[0].text
+            )
+        return response
 
     @staticmethod
     def _format_sli(sli: dict[str, Any]) -> str:

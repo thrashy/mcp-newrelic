@@ -7,6 +7,7 @@ from mcp.types import TextContent
 
 from ...client.base_client import NRQL_DEFAULT_TIMEOUT_SECONDS
 from ...types import ApiError, PaginatedResult
+from ...utils.alert_formatters import format_epoch_ms, format_number
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -92,12 +93,14 @@ def _format_incident(incident: dict[str, Any]) -> str:
         f"  Entity: {incident.get('entityName') or incident.get('targetName') or 'Unknown'}",
         f"  State: {incident.get('state') or 'Unknown'}  Priority: {incident.get('priority') or 'Unknown'}"
         f"  Muted: {incident.get('muted')}",
-        f"  Condition: {incident.get('conditionName') or 'Unknown'} ({incident.get('conditionId') or '?'})"
+        f"  Condition: {incident.get('conditionName') or 'Unknown'} ({format_number(incident.get('conditionId'))})"
         f"  Policy: {incident.get('policyName') or 'Unknown'}",
-        f"  Opened: {incident.get('openTime') or 'Unknown'}  Last event: {incident.get('lastSeen') or 'Unknown'}",
+        f"  Opened: {format_epoch_ms(incident.get('openTime'))}  Last event: {format_epoch_ms(incident.get('lastSeen'))}",
     ]
     if incident.get("state") == "close":
-        lines.append(f"  Closed by: {incident.get('closeCause') or 'Unknown'} after {incident.get('durationSeconds')}s")
+        lines.append(
+            f"  Closed by: {incident.get('closeCause') or 'Unknown'} after {format_number(incident.get('durationSeconds'))}s"
+        )
     if incident.get("incidentLink"):
         lines.append(f"  Link: {incident['incidentLink']}")
     return "\n".join(lines) + "\n\n"
@@ -110,9 +113,10 @@ def _incident_response(
         result, error_context=error_context, empty_message=empty, item_noun=noun, format_item=_format_incident
     )
     if isinstance(result, PaginatedResult) and result.total_count and result.total_count > len(result.items):
+        found = f"Found {len(result.items)} {noun}:\n\n"
         response[0].text = (
             f"Showing the {len(result.items)} most recent of {result.total_count} {noun}; "
-            "narrow with hours or app_name to see the rest.\n\n" + response[0].text
+            "narrow with hours or app_name to see the rest.\n\n" + response[0].text.removeprefix(found)
         )
     return response
 
@@ -198,7 +202,7 @@ class NotificationsHandler(ToolHandlerStrategy):
             f"- **{n.get('issueName') or 'Unknown issue'}**\n"
             f"  {n.get('status')} via {n.get('destinationName')} ({n.get('destinationType')}), "
             f"workflow {n.get('workflowName')}, trigger {n.get('trigger')}\n"
-            f"  Time: {n.get('timestamp')}\n"
+            f"  Time: {format_epoch_ms(n.get('timestamp'))}\n"
         )
         if n.get("notificationResult"):
             text += f"  Result: {n['notificationResult']}\n"
@@ -229,7 +233,7 @@ class DeploymentsHandler(ToolHandlerStrategy):
     @staticmethod
     def _format_deployment(deployment: dict[str, Any]) -> str:
         app = deployment.get("entity.name") or deployment.get("appName") or "Unknown App"
-        timestamp = deployment.get("timestamp", deployment.get("createdAt", "Unknown"))
+        timestamp = format_epoch_ms(deployment.get("timestamp", deployment.get("createdAt")))
         revision = deployment.get("revision") or deployment.get("version") or deployment.get("commit") or "Unknown"
         description = deployment.get("description", "")
         user = deployment.get("user", "")

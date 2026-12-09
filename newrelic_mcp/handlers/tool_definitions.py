@@ -1530,14 +1530,24 @@ def get_entity_tools() -> list[Tool]:
         Tool(
             name="list_service_levels",
             description=(
-                "List all Service Level Indicators (SLIs/SLOs) for the account. "
-                "Shows objectives, target percentages, time windows, and the NRQL queries "
-                "used to measure good/valid events."
+                "List Service Level Indicators (SLIs/SLOs) for the account with last-hour compliance, "
+                "indicator and target. Filter with name; use get_service_level for the full definition."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "account_id": _ACCOUNT_ID_PROPERTY,
+                    "name": {
+                        "type": "string",
+                        "description": "Only SLIs whose name contains this text (case-insensitive)",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum SLIs to return (default 50)",
+                        "default": 50,
+                        "minimum": 1,
+                        "maximum": 500,
+                    },
                 },
             },
         ),

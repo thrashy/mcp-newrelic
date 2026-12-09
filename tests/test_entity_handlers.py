@@ -428,7 +428,13 @@ class TestGetEntityHandler:
             "name": "My App",
             "goldenMetrics": {"metrics": [{"title": "Throughput", "query": "SELECT rate(count(*), 1 minute)"}]},
             "recentAlertViolations": [
-                {"label": "High latency", "level": "CRITICAL", "openedAt": 1700000000000, "closedAt": None}
+                {
+                    "label": "High latency",
+                    "level": "3",
+                    "alertSeverity": "CRITICAL",
+                    "openedAt": 1700000000000,
+                    "closedAt": None,
+                }
             ],
             "relatedEntities": {
                 "results": [
@@ -442,7 +448,7 @@ class TestGetEntityHandler:
         }
         text = (await GetEntityHandler(mock_client, config).handle({"guid": "entguid123456"}, ""))[0].text
         assert "Throughput: `SELECT rate(count(*), 1 minute)`" in text
-        assert "CRITICAL High latency (opened 1700000000000, open)" in text
+        assert "CRITICAL High latency (opened 2023-11-14 22:13:20 UTC, open)" in text
         assert "CALLS: orders-db (APM_DATABASE, db1)" in text
 
     async def test_error_propagated(self, mock_client, config):
@@ -450,3 +456,34 @@ class TestGetEntityHandler:
         handler = GetEntityHandler(mock_client, config)
         with pytest.raises(ToolError, match="Entity not found"):
             await handler.handle({"guid": "entguid123456"}, "")
+
+
+class TestListServiceLevelsFilter:
+    async def test_name_filter_and_limit_note(self, mock_client, config):
+        mock_client.entities.list_service_levels.return_value = [
+            {"name": f"svc-prod - Latency {i}", "guid": f"g{i}", "tags": []} for i in range(3)
+        ] + [{"name": "other - Success", "guid": "x", "tags": []}]
+        text = (await ListServiceLevelsHandler(mock_client, config).handle({"name": "PROD", "limit": 2}, "1"))[0].text
+        assert text.startswith("Showing 2 of 3 service level indicators matching 'PROD'")
+        assert "Latency 1" in text
+        assert "Latency 2" not in text
+        assert "other" not in text
+
+
+class TestEntityViolationFormatting:
+    async def test_violation_uses_severity_and_utc_times(self, mock_client, config):
+        mock_client.base.get_entity.return_value = {
+            "guid": "entguid123456",
+            "name": "svc",
+            "recentAlertViolations": [
+                {
+                    "label": "boom",
+                    "level": "3",
+                    "alertSeverity": "CRITICAL",
+                    "openedAt": 1796809740000,
+                    "closedAt": 1796809800000,
+                }
+            ],
+        }
+        text = (await GetEntityHandler(mock_client, config).handle({"guid": "entguid123456"}, ""))[0].text
+        assert "CRITICAL boom (opened 2026-12-09 09:49:00 UTC, closed 2026-12-09 09:50:00 UTC)" in text
