@@ -261,7 +261,8 @@ Enable writes only for trusted MCP clients. Booleans accept `true/false/1/0/yes/
 - **`update_muting_rule`**: Update a muting rule's name, conditions, schedule, or enabled state
 - **`delete_muting_rule`**: Delete a muting rule by ID
 - **`list_alert_policies`**: List all alert policies
-- **`list_alert_conditions`**: List alert conditions with optional filters by policy, name, or NRQL query, showing threshold occurrences and signal settings
+- **`list_alert_conditions`**: List alert conditions with optional filters by policy, exact name, name substring, or NRQL query, showing type, terms, signal, loss-of-signal and baseline settings
+- **`get_alert_condition`**: Get one NRQL alert condition by ID with its full configuration
 - **`list_notification_destinations`**: List all notification destinations
 - **`list_notification_channels`**: List all notification channels
 - **`list_workflows`**: List alert workflows with their enabled state, issues filter and destinations, optionally filtered by name

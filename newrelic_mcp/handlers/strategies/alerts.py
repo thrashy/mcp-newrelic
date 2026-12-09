@@ -273,7 +273,9 @@ class ListAlertConditionsHandler(ToolHandlerStrategy):
         name = arguments.get("name")
         query = arguments.get("query")
 
-        result = await self.client.alerts.get_alert_conditions(account_id, policy_id, name=name, query=query)
+        result = await self.client.alerts.get_alert_conditions(
+            account_id, policy_id, name=name, query=query, name_like=arguments.get("name_like")
+        )
 
         # Resolve policy IDs to names
         if isinstance(result, PaginatedResult) and result.items:
@@ -294,6 +296,19 @@ class ListAlertConditionsHandler(ToolHandlerStrategy):
             item_noun=f"alert conditions{scope}",
             format_item=format_alert_condition,
         )
+
+
+class GetAlertConditionHandler(ToolHandlerStrategy):
+    """Handler for reading one NRQL alert condition"""
+
+    async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
+        condition_id = arguments["condition_id"]
+        condition = self._unwrap(
+            await self.client.alerts.get_nrql_condition(account_id, condition_id),
+            f"getting condition '{condition_id}'",
+        )
+        condition.setdefault("policyName", f"Policy {condition.get('policyId', 'Unknown')}")
+        return self._create_success_response(format_alert_condition(condition))
 
 
 class CreateMutingRuleHandler(ToolHandlerStrategy):

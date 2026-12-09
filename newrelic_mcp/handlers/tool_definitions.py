@@ -1263,11 +1263,27 @@ def get_alert_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Exact condition name to search for (optional)",
                     },
+                    "name_like": {
+                        "type": "string",
+                        "description": "Conditions whose name contains this text (optional)",
+                    },
                     "query": {
                         "type": "string",
                         "description": "Search conditions by NRQL query content (partial match, optional)",
                     },
                 },
+            },
+        ),
+        Tool(
+            name="get_alert_condition",
+            description=(
+                "Get one NRQL alert condition by ID with its full configuration: type, terms, signal, "
+                "loss-of-signal, baseline settings, runbook and title template"
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"condition_id": {"type": "string", "description": "ID of the condition"}},
+                "required": ["condition_id"],
             },
         ),
         Tool(

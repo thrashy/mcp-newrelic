@@ -16,26 +16,30 @@ def format_alert_policy(policy: dict[str, Any]) -> str:
 
 def format_alert_condition(condition: dict[str, Any]) -> str:
     """Format a single NRQL alert condition as a markdown list item."""
-    name = condition.get("name", "Unknown")
-    condition_id = condition.get("id", "Unknown")
-    enabled = condition.get("enabled", "Unknown")
-    policy_name = condition.get("policyName", "Unknown")
-    description = condition.get("description")
-
     nrql = condition.get("nrql", {})
     query = nrql.get("query", "") if isinstance(nrql, dict) else ""
+    condition_type = condition.get("type") or "Unknown"
+    is_baseline = condition_type == "BASELINE"
 
-    terms = condition.get("terms", [])
-
-    lines = [f"- **{name}**", f"  ID: {condition_id}", f"  Policy: {policy_name}", f"  Enabled: {enabled}"]
-
-    if description:
-        lines.append(f"  Description: {description}")
-
+    lines = [
+        f"- **{condition.get('name', 'Unknown')}**",
+        f"  ID: {condition.get('id', 'Unknown')}",
+        f"  Policy: {condition.get('policyName', 'Unknown')}",
+        f"  Enabled: {condition.get('enabled', 'Unknown')}",
+        f"  Type: {condition_type}",
+    ]
+    if is_baseline:
+        lines.append(
+            f"  Baseline: {condition.get('baselineDirection') or 'Unknown'}, "
+            f"seasonality {condition.get('signalSeasonality') or 'Unknown'}"
+        )
+    if condition.get("description"):
+        lines.append(f"  Description: {condition['description']}")
     if query:
         lines.append(f"  NRQL: `{query}`")
 
-    for term in terms:
+    unit = " standard deviations" if is_baseline else ""
+    for term in condition.get("terms", []):
         priority = term.get("priority", "").capitalize()
         operator = term.get("operator", "").lower()
         threshold = term.get("threshold")
@@ -43,11 +47,20 @@ def format_alert_condition(condition: dict[str, Any]) -> str:
         occurrences = (term.get("thresholdOccurrences") or "").lower().replace("_", " ")
         if threshold is not None:
             suffix = f" ({occurrences})" if occurrences else ""
-            lines.append(f"  {priority}: {operator} {threshold} for {duration}s{suffix}")
+            lines.append(f"  {priority}: {operator} {threshold}{unit} for {duration}s{suffix}")
 
     signal = _format_signal(condition.get("signal") or {})
     if signal:
         lines.append(f"  Signal: {signal}")
+    expiration = _format_expiration(condition.get("expiration") or {})
+    if expiration:
+        lines.append(f"  Loss of signal: {expiration}")
+    if condition.get("violationTimeLimitSeconds"):
+        lines.append(f"  Incidents force-close after: {condition['violationTimeLimitSeconds']}s")
+    if condition.get("runbookUrl"):
+        lines.append(f"  Runbook: {condition['runbookUrl']}")
+    if condition.get("titleTemplate"):
+        lines.append(f"  Title template: {condition['titleTemplate']}")
 
     lines.append("")
     return "\n".join(lines) + "\n"
@@ -57,6 +70,8 @@ def _format_signal(signal: dict[str, Any]) -> str:
     parts = []
     if signal.get("aggregationWindow") is not None:
         parts.append(f"{signal['aggregationWindow']}s window")
+    if signal.get("slideBy"):
+        parts.append(f"sliding by {signal['slideBy']}s")
     if signal.get("aggregationMethod"):
         parts.append(signal["aggregationMethod"].lower().replace("_", " "))
     if signal.get("aggregationDelay") is not None:
@@ -65,7 +80,29 @@ def _format_signal(signal: dict[str, Any]) -> str:
         parts.append(f"{signal['aggregationTimer']}s timer")
     if signal.get("evaluationOffset") is not None:
         parts.append(f"evaluation offset {signal['evaluationOffset']} windows")
+    if signal.get("evaluationDelay"):
+        parts.append(f"{signal['evaluationDelay']}s evaluation delay")
+    fill = signal.get("fillOption")
+    if fill and fill != "NONE":
+        parts.append(
+            f"gaps filled with {signal.get('fillValue')}" if fill == "STATIC" else "gaps filled with last value"
+        )
     return ", ".join(parts)
+
+
+def _format_expiration(expiration: dict[str, Any]) -> str:
+    if not expiration.get("expirationDuration"):
+        return ""
+    actions = [
+        label
+        for key, label in [
+            ("openViolationOnExpiration", "opens an incident"),
+            ("closeViolationsOnExpiration", "closes open incidents"),
+            ("ignoreOnExpectedTermination", "ignored on expected termination"),
+        ]
+        if expiration.get(key)
+    ]
+    return f"after {expiration['expirationDuration']}s" + (f" ({', '.join(actions)})" if actions else "")
 
 
 def format_workflow(workflow: dict[str, Any]) -> str:

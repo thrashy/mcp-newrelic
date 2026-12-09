@@ -41,7 +41,7 @@ class TestServerSession:
         config.enable_destructive = True
         async with connected_session(NewRelicMCPServer(config)) as session:
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert len(tools) == 57
+            assert len(tools) == 58
             assert all(tool.input_schema.get("type") == "object" for tool in tools.values())
             assert tools["query_nrql"].annotations.read_only_hint is True
             assert tools["create_alert_policy"].annotations.read_only_hint is False

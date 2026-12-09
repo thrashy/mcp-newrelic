@@ -362,6 +362,34 @@ def _update_response(mutation: str = "alertsNrqlConditionStaticUpdate") -> dict:
     return {"data": {mutation: {"id": "c1", "name": "Cond", "enabled": True}}}
 
 
+class TestNRQLConditionReads:
+    async def test_list_selects_full_configuration_and_name_like(self):
+        client = _make_client()
+        client._base.paginate_graphql.return_value = PaginatedResult(items=[])
+        await client.get_alert_conditions("1234567", name_like="latency")
+        query, variables = client._base.paginate_graphql.call_args.args[:2]
+        assert variables["searchCriteria"] == {"nameLike": "latency"}
+        for field in [
+            "expiration {",
+            "fillOption",
+            "fillValue",
+            "slideBy",
+            "evaluationDelay",
+            "violationTimeLimitSeconds",
+            "runbookUrl",
+            "titleTemplate",
+            "... on AlertsNrqlBaselineCondition { baselineDirection signalSeasonality }",
+        ]:
+            assert field in query
+
+    async def test_get_by_id_uses_the_same_fields(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = _condition_response("BASELINE")
+        result = await client.get_nrql_condition("1234567", "c1")
+        assert result["type"] == "BASELINE"
+        assert "baselineDirection" in client._base.execute_graphql.call_args.args[0]
+
+
 class TestUpdateNRQLConditionType:
     async def test_baseline_condition_uses_baseline_mutation(self):
         client = _make_client()

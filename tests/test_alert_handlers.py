@@ -15,6 +15,7 @@ from newrelic_mcp.handlers.strategies.alerts import (
     DeleteNotificationDestinationHandler,
     DeleteNRQLConditionHandler,
     DeleteWorkflowHandler,
+    GetAlertConditionHandler,
     ListAlertConditionsHandler,
     ListAlertPoliciesHandler,
     ListMutingRulesHandler,
@@ -126,7 +127,9 @@ class TestListAlertConditionsHandler:
         handler = ListAlertConditionsHandler(mock_client, config)
         result = await handler.handle({"policy_id": "p1"}, "1234567")
         assert "Cond A" in result[0].text
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", "p1", name=None, query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", "p1", name=None, query=None, name_like=None
+        )
 
     async def test_shows_occurrences_and_signal(self, mock_client, config):
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(
@@ -158,7 +161,9 @@ class TestListAlertConditionsHandler:
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[])
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name=None, query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name=None, query=None, name_like=None
+        )
 
 
 class TestListNotificationDestinationsHandler:
@@ -343,13 +348,17 @@ class TestListAlertConditionsSearchFilters:
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[], total_count=0)
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({"name": "CPU"}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name="CPU", query=None)
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name="CPU", query=None, name_like=None
+        )
 
     async def test_query_filter_passed(self, mock_client, config):
         mock_client.alerts.get_alert_conditions.return_value = PaginatedResult(items=[], total_count=0)
         handler = ListAlertConditionsHandler(mock_client, config)
         await handler.handle({"query": "Transaction"}, "1234567")
-        mock_client.alerts.get_alert_conditions.assert_called_once_with("1234567", None, name=None, query="Transaction")
+        mock_client.alerts.get_alert_conditions.assert_called_once_with(
+            "1234567", None, name=None, query="Transaction", name_like=None
+        )
 
 
 class TestCreateMutingRuleHandler:
@@ -555,3 +564,46 @@ class TestUpdateNRQLConditionAggregationWindowPassthrough:
         handler = UpdateNRQLConditionHandler(mock_client, config)
         await handler.handle({"condition_id": "c1", "aggregation_window": 120}, "1234567")
         assert mock_client.alerts.update_nrql_condition.call_args.kwargs["aggregation_window"] == 120
+
+
+class TestGetAlertConditionHandler:
+    async def test_renders_full_baseline_configuration(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {
+            "id": "c1",
+            "name": "Latency anomaly",
+            "type": "BASELINE",
+            "policyId": 7,
+            "baselineDirection": "UPPER_ONLY",
+            "signalSeasonality": "DAILY",
+            "terms": [{"priority": "CRITICAL", "operator": "ABOVE", "threshold": 3, "thresholdDuration": 300}],
+            "signal": {"aggregationWindow": 60, "slideBy": 30, "evaluationDelay": 120, "fillOption": "LAST_VALUE"},
+            "expiration": {"expirationDuration": 600, "closeViolationsOnExpiration": True},
+            "violationTimeLimitSeconds": 86400,
+            "runbookUrl": "https://runbook",
+            "titleTemplate": "{{conditionName}}",
+        }
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        mock_client.alerts.get_nrql_condition.assert_called_once_with("1", "c1")
+        for expected in [
+            "Type: BASELINE",
+            "Baseline: UPPER_ONLY, seasonality DAILY",
+            "Critical: above 3 standard deviations for 300s",
+            "sliding by 30s",
+            "120s evaluation delay",
+            "gaps filled with last value",
+            "Loss of signal: after 600s (closes open incidents)",
+            "force-close after: 86400s",
+            "Runbook: https://runbook",
+            "Title template: {{conditionName}}",
+            "Policy: Policy 7",
+        ]:
+            assert expected in text
+
+    async def test_static_threshold_has_no_deviation_unit(self, mock_client, config):
+        mock_client.alerts.get_nrql_condition.return_value = {
+            "type": "STATIC",
+            "terms": [{"priority": "CRITICAL", "operator": "ABOVE", "threshold": 3, "thresholdDuration": 60}],
+        }
+        text = (await GetAlertConditionHandler(mock_client, config).handle({"condition_id": "c1"}, "1"))[0].text
+        assert "Critical: above 3 for 60s" in text
+        assert "Baseline" not in text

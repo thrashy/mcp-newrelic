@@ -56,6 +56,49 @@ def _signal_input(
     return signal
 
 
+NRQL_CONDITION_FIELDS = """
+id
+name
+description
+enabled
+type
+policyId
+runbookUrl
+titleTemplate
+violationTimeLimitSeconds
+nrql { query }
+terms {
+  operator
+  priority
+  threshold
+  thresholdDuration
+  thresholdOccurrences
+  disableHealthStatusReporting
+  disableEventCreation
+}
+signal {
+  aggregationWindow
+  aggregationMethod
+  aggregationDelay
+  aggregationTimer
+  evaluationOffset
+  evaluationDelay
+  fillOption
+  fillValue
+  slideBy
+}
+expiration {
+  expirationDuration
+  openViolationOnExpiration
+  closeViolationsOnExpiration
+  ignoreOnExpectedTermination
+}
+... on AlertsNrqlBaselineCondition { baselineDirection signalSeasonality }
+... on AlertsNrqlStaticCondition { terms { prediction { predictBy preferPredictionViolation } } }
+createdAt
+updatedAt
+"""
+
 _TERM_DEFAULTS = {"operator": "ABOVE", "thresholdDuration": 300, "thresholdOccurrences": "AT_LEAST_ONCE"}
 
 
@@ -411,50 +454,30 @@ class AlertsClient:
             return handle_api_error("get alert policies", e)
 
     async def get_alert_conditions(
-        self, account_id: str, policy_id: str | None = None, name: str | None = None, query: str | None = None
+        self,
+        account_id: str,
+        policy_id: str | None = None,
+        name: str | None = None,
+        query: str | None = None,
+        name_like: str | None = None,
     ) -> PaginatedResult | ApiError:
         """Get alert conditions with cursor-based pagination, optionally filtered"""
-        query_str = """
-        query($accountId: Int!, $searchCriteria: AlertsNrqlConditionsSearchCriteriaInput, $cursor: String) {
-          actor {
-            account(id: $accountId) {
-              alerts {
-                nrqlConditionsSearch(searchCriteria: $searchCriteria, cursor: $cursor) {
-                  nrqlConditions {
-                    id
-                    name
-                    description
-                    enabled
-                    type
-                    policyId
-                    nrql {
-                      query
-                    }
-                    terms {
-                      operator
-                      priority
-                      threshold
-                      thresholdDuration
-                      thresholdOccurrences
-                    }
-                    signal {
-                      aggregationWindow
-                      aggregationMethod
-                      aggregationDelay
-                      aggregationTimer
-                      evaluationOffset
-                      fillOption
-                    }
-                    createdAt
-                    updatedAt
-                  }
+        query_str = f"""
+        query($accountId: Int!, $searchCriteria: AlertsNrqlConditionsSearchCriteriaInput, $cursor: String) {{
+          actor {{
+            account(id: $accountId) {{
+              alerts {{
+                nrqlConditionsSearch(searchCriteria: $searchCriteria, cursor: $cursor) {{
+                  nrqlConditions {{
+                    {NRQL_CONDITION_FIELDS}
+                  }}
                   nextCursor
                   totalCount
-                }
-              }
-            }
-          }
-        }
+                }}
+              }}
+            }}
+          }}
+        }}
         """
 
         search_criteria: dict[str, Any] = {}
@@ -462,6 +485,8 @@ class AlertsClient:
             search_criteria["policyId"] = policy_id
         if name:
             search_criteria["name"] = name
+        if name_like:
+            search_criteria["nameLike"] = name_like
         if query:
             search_criteria["queryLike"] = query
 
@@ -688,37 +713,20 @@ class AlertsClient:
             "message": "Alert condition deleted successfully",
         }
 
-    async def _get_nrql_condition(self, account_id: str, condition_id: str) -> dict[str, Any] | ApiError:
-        """Fetch a single NRQL condition by ID to read its current state."""
-        query_str = """
-        query($accountId: Int!, $conditionId: ID!) {
-          actor {
-            account(id: $accountId) {
-              alerts {
-                nrqlCondition(id: $conditionId) {
-                  id
-                  name
-                  description
-                  enabled
-                  type
-                  nrql { query }
-                  terms {
-                    operator
-                    priority
-                    threshold
-                    thresholdDuration
-                    thresholdOccurrences
-                    disableHealthStatusReporting
-                    disableEventCreation
-                  }
-                  ... on AlertsNrqlStaticCondition {
-                    terms { prediction { predictBy preferPredictionViolation } }
-                  }
-                }
-              }
-            }
-          }
-        }
+    async def get_nrql_condition(self, account_id: str, condition_id: str) -> dict[str, Any] | ApiError:
+        """Fetch a single NRQL condition by ID with its full configuration."""
+        query_str = f"""
+        query($accountId: Int!, $conditionId: ID!) {{
+          actor {{
+            account(id: $accountId) {{
+              alerts {{
+                nrqlCondition(id: $conditionId) {{
+                  {NRQL_CONDITION_FIELDS}
+                }}
+              }}
+            }}
+          }}
+        }}
         """
         try:
             result = await self._base.execute_graphql(
@@ -752,7 +760,7 @@ class AlertsClient:
         aggregation_timer: int | None = None,
     ) -> dict[str, Any] | ApiError:
         """Update an existing NRQL alert condition (fetch-then-merge for partial updates)."""
-        current = await self._get_nrql_condition(account_id, condition_id)
+        current = await self.get_nrql_condition(account_id, condition_id)
         if isinstance(current, ApiError):
             return current
         condition_type = current.get("type")
