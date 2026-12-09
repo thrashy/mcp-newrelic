@@ -158,14 +158,30 @@ class TestGetDestinations:
 
 
 class TestGetWorkflows:
+    async def test_name_filter_is_sent_to_nerdgraph(self):
+        client = _make_client()
+        client._base.paginate_graphql.return_value = PaginatedResult(items=[])
+        await client.get_workflows("1234567", name_like="sonar")
+        assert client._base.paginate_graphql.call_args.args[1]["filters"] == {"nameLike": "sonar"}
+
+    async def test_create_sends_muting_rules_handling(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"aiWorkflowsCreateWorkflow": {"workflow": {"id": "w1"}}}}
+        await client.create_workflow("1234567", "W", ["c1"], muting_rules_handling="DONT_NOTIFY_FULLY_MUTED_ISSUES")
+        data = client._base.execute_graphql.call_args.args[1]["createWorkflowData"]
+        assert data["mutingRulesHandling"] == "DONT_NOTIFY_FULLY_MUTED_ISSUES"
+
     async def test_success(self):
         client = _make_client()
         client._base.paginate_graphql.return_value = PaginatedResult(
             items=[{"id": "w1", "name": "Prod Workflow"}], total_count=1
         )
         result = await client.get_workflows("1234567")
-        query, _variables = client._base.paginate_graphql.call_args.args[:2]
-        assert "workflows(cursor: $cursor)" in query
+        query, variables = client._base.paginate_graphql.call_args.args[:2]
+        assert "workflows(cursor: $cursor, filters: $filters)" in query
+        assert "mutingRulesHandling" in query
+        assert "notificationTriggers" in query
+        assert variables["filters"] is None
         assert isinstance(result, PaginatedResult)
         assert len(result.items) == 1
         assert result.items[0]["name"] == "Prod Workflow"
@@ -191,6 +207,62 @@ class TestUpdateMutingRule:
         await client.update_muting_rule("1234567", "mr1", condition_operator="OR", conditions=conditions)
         variables = client._base.execute_graphql.call_args.args[1]
         assert variables["rule"] == {"condition": {"operator": "OR", "conditions": conditions}}
+
+    async def test_operator_alone_keeps_current_conditions(self):
+        client = _make_client()
+        conditions = [{"attribute": "policyName", "operator": "EQUALS", "values": ["Prod"]}]
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[
+                {
+                    "data": {
+                        "actor": {
+                            "account": {
+                                "alerts": {"mutingRule": {"condition": {"operator": "AND", "conditions": conditions}}}
+                            }
+                        }
+                    }
+                },
+                {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}},
+            ]
+        )
+        await client.update_muting_rule("1234567", "mr1", condition_operator="OR")
+        assert client._base.execute_graphql.call_args.args[1]["rule"] == {
+            "condition": {"operator": "OR", "conditions": conditions}
+        }
+
+    async def test_conditions_alone_keep_current_operator(self):
+        client = _make_client()
+        conditions = [{"attribute": "policyId", "operator": "EQUALS", "values": ["1"]}]
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[
+                {
+                    "data": {
+                        "actor": {
+                            "account": {"alerts": {"mutingRule": {"condition": {"operator": "OR", "conditions": []}}}}
+                        }
+                    }
+                },
+                {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}},
+            ]
+        )
+        await client.update_muting_rule("1234567", "mr1", conditions=conditions)
+        assert client._base.execute_graphql.call_args.args[1]["rule"]["condition"]["operator"] == "OR"
+
+    async def test_missing_rule_is_an_error_without_mutating(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            return_value={"data": {"actor": {"account": {"alerts": {"mutingRule": None}}}}}
+        )
+        result = await client.update_muting_rule("1234567", "mr1", condition_operator="OR")
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_awaited_once()
+
+    async def test_action_on_window_ended_sent(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"alertsMutingRuleUpdate": {"id": "mr1"}}}
+        await client.update_muting_rule("1234567", "mr1", action_on_window_ended="DO_NOTHING")
+        assert client._base.execute_graphql.call_args.args[1]["rule"] == {"actionOnMutingRuleWindowEnded": "DO_NOTHING"}
+        assert "actionOnMutingRuleWindowEnded" in client._base.execute_graphql.call_args.args[0]
 
     async def test_empty_response(self):
         client = _make_client()
@@ -288,6 +360,34 @@ def _condition_response(condition_type: str = "STATIC", terms: list | None = Non
 
 def _update_response(mutation: str = "alertsNrqlConditionStaticUpdate") -> dict:
     return {"data": {mutation: {"id": "c1", "name": "Cond", "enabled": True}}}
+
+
+class TestNRQLConditionReads:
+    async def test_list_selects_full_configuration_and_name_like(self):
+        client = _make_client()
+        client._base.paginate_graphql.return_value = PaginatedResult(items=[])
+        await client.get_alert_conditions("1234567", name_like="latency")
+        query, variables = client._base.paginate_graphql.call_args.args[:2]
+        assert variables["searchCriteria"] == {"nameLike": "latency"}
+        for field in [
+            "expiration {",
+            "fillOption",
+            "fillValue",
+            "slideBy",
+            "evaluationDelay",
+            "violationTimeLimitSeconds",
+            "runbookUrl",
+            "titleTemplate",
+            "... on AlertsNrqlBaselineCondition { baselineDirection signalSeasonality }",
+        ]:
+            assert field in query
+
+    async def test_get_by_id_uses_the_same_fields(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = _condition_response("BASELINE")
+        result = await client.get_nrql_condition("1234567", "c1")
+        assert result["type"] == "BASELINE"
+        assert "baselineDirection" in client._base.execute_graphql.call_args.args[0]
 
 
 class TestUpdateNRQLConditionType:
@@ -449,6 +549,138 @@ class TestNRQLConditionThresholdOccurrences:
         assert term["threshold"] == 0.2
 
 
+_CRITICAL = {
+    "operator": "ABOVE",
+    "priority": "CRITICAL",
+    "threshold": 10.0,
+    "thresholdDuration": 300,
+    "thresholdOccurrences": "ALL",
+    "prediction": None,
+}
+_WARNING = {**_CRITICAL, "priority": "WARNING", "threshold": 5.0}
+
+
+class TestUpdateNRQLConditionTerms:
+    async def _update_terms(self, terms: list, **kwargs) -> list | ApiError:
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(side_effect=[_condition_response(terms=terms), _update_response()])
+        result = await client.update_nrql_condition("1234567", "c1", **kwargs)
+        if isinstance(result, ApiError):
+            return result
+        return client._base.execute_graphql.call_args.args[1]["condition"]["terms"]
+
+    async def test_warning_change_keeps_critical_term(self):
+        terms = await self._update_terms([_CRITICAL, _WARNING], priority="WARNING", threshold=7.0)
+        assert terms == [
+            {k: v for k, v in _CRITICAL.items() if v is not None},
+            {k: v for k, v in {**_WARNING, "threshold": 7.0}.items() if v is not None},
+        ]
+
+    async def test_default_targets_critical_and_keeps_warning(self):
+        terms = await self._update_terms([_WARNING, _CRITICAL], threshold=20.0)
+        assert [(t["priority"], t["threshold"]) for t in terms] == [("WARNING", 5.0), ("CRITICAL", 20.0)]
+
+    async def test_default_targets_only_term_when_no_critical(self):
+        terms = await self._update_terms([_WARNING], threshold=6.0)
+        assert [(t["priority"], t["threshold"]) for t in terms] == [("WARNING", 6.0)]
+
+    async def test_new_priority_adds_term_from_existing_shape(self):
+        terms = await self._update_terms([_CRITICAL], priority="WARNING", threshold=5.0)
+        assert terms[1] == {
+            "operator": "ABOVE",
+            "priority": "WARNING",
+            "threshold": 5.0,
+            "thresholdDuration": 300,
+            "thresholdOccurrences": "ALL",
+        }
+        assert terms[0]["threshold"] == 10.0
+
+    async def test_new_priority_without_threshold_is_rejected(self):
+        result = await self._update_terms([_CRITICAL], priority="WARNING", threshold_duration=600)
+        assert isinstance(result, ApiError)
+        assert "WARNING" in result.message
+
+    async def test_terms_omitted_without_threshold_fields(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[_condition_response(terms=[_CRITICAL]), _update_response()]
+        )
+        await client.update_nrql_condition("1234567", "c1", name="Cond")
+        assert "terms" not in client._base.execute_graphql.call_args.args[1]["condition"]
+
+
+class TestNRQLConditionSettings:
+    async def test_create_sends_settings_and_warning_term(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {"data": {"alertsNrqlConditionStaticCreate": {"id": "c1"}}}
+        await client.create_nrql_condition(
+            "1234567",
+            "p1",
+            "T",
+            "SELECT 1",
+            10.0,
+            warning_threshold=5.0,
+            settings={
+                "runbook_url": "https://rb",
+                "title_template": "{{conditionName}}",
+                "violation_time_limit_seconds": 86400,
+                "fill_option": "STATIC",
+                "fill_value": 0,
+                "slide_by": 30,
+                "evaluation_delay": 60,
+                "expiration_duration": 600,
+                "close_violations_on_expiration": True,
+            },
+        )
+        condition = client._base.execute_graphql.call_args.args[1]["condition"]
+        assert [(t["priority"], t["threshold"]) for t in condition["terms"]] == [("CRITICAL", 10.0), ("WARNING", 5.0)]
+        assert condition["terms"][1]["thresholdDuration"] == condition["terms"][0]["thresholdDuration"]
+        assert condition["runbookUrl"] == "https://rb"
+        assert condition["titleTemplate"] == "{{conditionName}}"
+        assert condition["violationTimeLimitSeconds"] == 86400
+        assert condition["signal"]["fillOption"] == "STATIC"
+        assert condition["signal"]["fillValue"] == 0
+        assert condition["signal"]["slideBy"] == 30
+        assert condition["signal"]["evaluationDelay"] == 60
+        assert condition["signal"]["aggregationMethod"] == "EVENT_FLOW"
+        assert condition["expiration"] == {"expirationDuration": 600, "closeViolationsOnExpiration": True}
+
+    async def test_update_expiration_keeps_current_flags(self):
+        client = _make_client()
+        current = _condition_response()
+        current["data"]["actor"]["account"]["alerts"]["nrqlCondition"]["expiration"] = {
+            "expirationDuration": 600,
+            "openViolationOnExpiration": True,
+            "closeViolationsOnExpiration": False,
+            "ignoreOnExpectedTermination": None,
+        }
+        client._base.execute_graphql = AsyncMock(side_effect=[current, _update_response()])
+        await client.update_nrql_condition("1234567", "c1", settings={"expiration_duration": 1200})
+        assert client._base.execute_graphql.call_args.args[1]["condition"] == {
+            "expiration": {
+                "expirationDuration": 1200,
+                "openViolationOnExpiration": True,
+                "closeViolationsOnExpiration": False,
+            }
+        }
+
+    async def test_update_baseline_direction(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[_condition_response("BASELINE"), _update_response("alertsNrqlConditionBaselineUpdate")]
+        )
+        await client.update_nrql_condition("1234567", "c1", baseline_direction="UPPER_ONLY", signal_seasonality="DAILY")
+        condition = client._base.execute_graphql.call_args.args[1]["condition"]
+        assert condition == {"baselineDirection": "UPPER_ONLY", "signalSeasonality": "DAILY"}
+
+    async def test_update_baseline_fields_rejected_on_static(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(side_effect=[_condition_response()])
+        result = await client.update_nrql_condition("1234567", "c1", baseline_direction="UPPER_ONLY")
+        assert isinstance(result, ApiError)
+        client._base.execute_graphql.assert_awaited_once()
+
+
 class TestDeleteWorkflow:
     async def test_success(self):
         client = _make_client()
@@ -521,3 +753,36 @@ class TestCreateBaselineNRQLCondition:
         )
         assert isinstance(result, ApiError)
         client._base.execute_graphql.assert_not_called()
+
+
+class TestCreateNotificationErrors:
+    async def test_destination_validation_error_is_returned(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {
+                "aiNotificationsCreateDestination": {
+                    "destination": None,
+                    "error": {"details": "Invalid input", "fields": [{"field": "email", "message": "invalid"}]},
+                }
+            }
+        }
+        result = await client.create_notification_destination("1234567", "d", "EMAIL", {"email": "x"})
+        assert isinstance(result, ApiError)
+        assert "email: invalid" in result.message
+        mutation = client._base.execute_graphql.call_args.args[0]
+        assert "AiNotificationsDataValidationError" in mutation
+        assert "errors {" not in mutation
+
+    async def test_channel_response_error_is_returned(self):
+        client = _make_client()
+        client._base.execute_graphql.return_value = {
+            "data": {
+                "aiNotificationsCreateChannel": {
+                    "channel": None,
+                    "error": {"type": "INVALID_PARAMETER", "description": "bad destination", "details": ""},
+                }
+            }
+        }
+        result = await client.create_notification_channel("1234567", "c", "d1", "EMAIL")
+        assert isinstance(result, ApiError)
+        assert "INVALID_PARAMETER; bad destination" in result.message

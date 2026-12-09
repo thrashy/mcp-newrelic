@@ -5,7 +5,8 @@ from typing import Any
 
 from mcp.types import TextContent
 
-from ...types import ToolError
+from ...types import ApiError, ToolError
+from ...utils.alert_formatters import format_epoch_ms
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -99,6 +100,9 @@ class DecodeEntityGuidHandler(ToolHandlerStrategy):
         )
 
 
+_MAX_RELATED = 25
+
+
 class GetEntityHandler(ToolHandlerStrategy):
     """Handler for looking up a single entity by GUID"""
 
@@ -157,6 +161,28 @@ class GetEntityHandler(ToolHandlerStrategy):
             parts.append(f"  Tags ({len(tags_list)}):")
             for t in sorted(tags_list, key=lambda x: x["key"]):
                 parts.append(f"    {t['key']}: {', '.join(t.get('values', []))}")
+        golden = (e.get("goldenMetrics") or {}).get("metrics") or []
+        if golden:
+            parts.append("  Golden metrics:")
+            parts.extend(f"    {m.get('title')}: `{m.get('query')}`" for m in golden)
+        violations = e.get("recentAlertViolations") or []
+        if violations:
+            parts.append(f"  Recent alert violations ({len(violations)}):")
+            parts.extend(
+                f"    {v.get('alertSeverity') or 'UNKNOWN'} {v.get('label')} (opened {format_epoch_ms(v.get('openedAt'))}, "
+                f"{'closed ' + format_epoch_ms(v['closedAt']) if v.get('closedAt') else 'open'})"
+                for v in violations
+            )
+        related = (e.get("relatedEntities") or {}).get("results") or []
+        if related:
+            parts.append(f"  Related entities ({len(related)}):")
+            for edge in related[:_MAX_RELATED]:
+                source = (edge.get("source") or {}).get("entity") or {}
+                target = (edge.get("target") or {}).get("entity") or {}
+                other = target if source.get("guid") == e.get("guid") else source
+                parts.append(
+                    f"    {edge.get('type')}: {other.get('name')} ({other.get('entityType')}, {other.get('guid')})"
+                )
         return "\n".join(parts)
 
 
@@ -260,18 +286,35 @@ class DeleteTagValuesHandler(ToolHandlerStrategy):
         )
 
 
+_DEFAULT_SLI_LIMIT = 50
+_MAX_SLI_LIMIT = 500
+
+
 class ListServiceLevelsHandler(ToolHandlerStrategy):
     """Handler for listing service levels (SLOs/SLIs)"""
 
-    async def handle(self, _arguments: dict[str, Any], account_id: str) -> list[TextContent]:
+    async def handle(self, arguments: dict[str, Any], account_id: str) -> list[TextContent]:
         result = await self.client.entities.list_service_levels(account_id)
-        return self._handle_list_response(
-            result,
+        if isinstance(result, ApiError):
+            raise ToolError(f"listing service levels: {result.message}")
+        name = (arguments.get("name") or "").lower()
+        limit = max(1, min(int(arguments.get("limit", _DEFAULT_SLI_LIMIT)), _MAX_SLI_LIMIT))
+        matches = [s for s in result if name in (s.get("name") or "").lower()]
+        scope = f" matching '{arguments['name']}'" if name else ""
+        response = self._handle_list_response(
+            matches[:limit],
             error_context="listing service levels",
-            empty_message="No service level indicators found.",
-            item_noun="service level indicator(s)",
+            empty_message=f"No service level indicators found{scope}.",
+            item_noun=f"service level indicator(s){scope}",
             format_item=self._format_sli,
         )
+        if len(matches) > limit:
+            found = f"Found {limit} service level indicator(s){scope}:\n\n"
+            response[0].text = (
+                f"Showing {limit} of {len(matches)} service level indicators{scope}; "
+                "narrow with name or raise limit.\n\n" + response[0].text.removeprefix(found)
+            )
+        return response
 
     @staticmethod
     def _format_sli(sli: dict[str, Any]) -> str:

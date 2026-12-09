@@ -49,6 +49,20 @@ class TestHandleGraphqlNotificationErrors:
         assert isinstance(result, ApiError)
         assert "INVALID_PARAMETER" in result.message
 
+    def test_reads_current_error_field_with_validation_details(self):
+        result = handle_graphql_notification_errors(
+            {
+                "error": {"details": "Validation failed", "fields": [{"field": "url", "message": "must be https"}]},
+                "errors": [],
+            },
+            "Destination creation",
+        )
+        assert isinstance(result, ApiError)
+        assert result.message == "Destination creation failed: Validation failed; url: must be https"
+
+    def test_null_error_field_is_success(self):
+        assert handle_graphql_notification_errors({"error": None, "destination": {"id": "d1"}}, "op") is None
+
 
 class TestFormatResourceError:
     def test_formats_error(self):
