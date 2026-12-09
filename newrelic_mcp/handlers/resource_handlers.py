@@ -30,37 +30,37 @@ class ResourceHandlers:
                 uri="newrelic://applications",
                 name="New Relic Applications",
                 description="List of applications monitored by New Relic",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
             Resource(
                 uri="newrelic://incidents/recent",
                 name="Recent Incidents",
                 description="Recent incidents from New Relic",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
             Resource(
                 uri="newrelic://dashboards",
                 name="New Relic Dashboards",
                 description="List of available dashboards",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
             Resource(
                 uri="newrelic://alerts/policies",
                 name="Alert Policies",
                 description="List of alert policies and their configurations",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
             Resource(
                 uri="newrelic://alerts/conditions",
                 name="Alert Conditions",
                 description="List of all alert conditions across policies",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
             Resource(
                 uri="newrelic://alerts/workflows",
                 name="Alert Workflows",
                 description="List of alert workflows and notification configurations",
-                mime_type="application/json",
+                mime_type="text/markdown",
             ),
         ]
 
@@ -91,7 +91,7 @@ class ResourceHandlers:
         if isinstance(result, ApiError):
             return format_resource_error(result, "New Relic Applications")
         return f"# New Relic Applications\n\n{len(result)} applications found:\n\n" + "\n".join(
-            [f"- **{app.get('name', 'Unknown')}** (ID: {app.get('appId', 'N/A')})" for app in result]
+            [f"- **{app.get('name', 'Unknown')}**" for app in result]
         )
 
     async def _read_incidents(self, account_id: str) -> str:

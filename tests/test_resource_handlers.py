@@ -12,6 +12,10 @@ class TestGetResources:
         resources = handler.get_resources()
         assert len(resources) == 6
 
+    def test_resources_are_markdown(self, mock_client, config):
+        resources = ResourceHandlers(mock_client, config).get_resources()
+        assert {r.mime_type for r in resources} == {"text/markdown"}
+
     def test_resource_uris(self, mock_client, config):
         handler = ResourceHandlers(mock_client, config)
         uris = [str(r.uri) for r in handler.get_resources()]
@@ -25,11 +29,12 @@ class TestGetResources:
 
 class TestReadResource:
     async def test_applications(self, mock_client, config):
-        mock_client.monitoring.get_applications.return_value = [{"name": "MyApp", "appId": "123"}]
+        mock_client.monitoring.get_applications.return_value = [{"name": "MyApp", "appName": "MyApp"}]
         handler = ResourceHandlers(mock_client, config)
         result = await handler.read_resource("newrelic://applications")
 
-        assert "MyApp" in result
+        assert "- **MyApp**" in result
+        assert "N/A" not in result
         assert "1 applications found" in result
 
     async def test_incidents(self, mock_client, config):

@@ -77,7 +77,7 @@ class NewRelicMCPServer:
         uri = str(params.uri)
         text = await self.resource_handlers.read_resource(uri)
         return ReadResourceResult(
-            contents=[TextResourceContents(uri=uri, mime_type="application/json", text=text)],
+            contents=[TextResourceContents(uri=uri, mime_type="text/markdown", text=text)],
         )
 
     async def handle_list_tools(
