@@ -353,6 +353,26 @@ class TestRetry:
         assert result == {"data": {"ok": True}}
         assert recorded_sleeps == [0.5]
 
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    async def test_mutation_gateway_error_not_retried(self, recorded_sleeps, status):
+        client = BaseNewRelicClient(_make_config())
+        client._http_client.post = AsyncMock(side_effect=[_http_response(status), _http_response(200)])
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await client._execute_http_request({"query": "\n  mutation { alertsPolicyCreate { id } }"})
+
+        assert client._http_client.post.call_count == 1
+        assert recorded_sleeps == []
+
+    async def test_mutation_rate_limit_retried(self, recorded_sleeps):
+        client = BaseNewRelicClient(_make_config())
+        client._http_client.post = AsyncMock(side_effect=[_http_response(429), _http_response(200)])
+
+        await client._execute_http_request({"query": "mutation { alertsPolicyCreate { id } }"})
+
+        assert client._http_client.post.call_count == 2
+        assert recorded_sleeps == [0.5]
+
     async def test_non_retryable_status_not_retried(self, recorded_sleeps):
         client = BaseNewRelicClient(_make_config())
         client._http_client.post = AsyncMock(return_value=_http_response(401))

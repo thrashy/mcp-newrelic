@@ -36,9 +36,15 @@ NRQL_MAX_TIMEOUT_SECONDS = 120
 _HTTP_TIMEOUT_MARGIN_SECONDS = 10
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+# A gateway error can arrive after the mutation was applied, so retrying it could create duplicates.
+_MUTATION_RETRYABLE_STATUS_CODES = frozenset({429})
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_WAIT_SECONDS = 10.0
 _DEBUG_LOG_MAX_CHARS = 2000
+
+
+def _is_mutation(payload: dict[str, Any]) -> bool:
+    return str(payload.get("query", "")).lstrip().startswith("mutation")
 
 
 def _retry_wait_seconds(retry_after: str | None, attempt: int) -> float:
@@ -72,6 +78,7 @@ class BaseNewRelicClient:
     async def _post_with_retry(self, payload: dict[str, Any], timeout: float | None = None) -> httpx.Response:
         """POST to /graphql, retrying rate-limit and transient gateway errors with backoff."""
         effective_timeout = timeout or self.config.effective_timeout
+        retryable = _MUTATION_RETRYABLE_STATUS_CODES if _is_mutation(payload) else _RETRYABLE_STATUS_CODES
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
                 response = await self._http_client.post("/graphql", json=payload, timeout=effective_timeout)
@@ -79,7 +86,7 @@ class BaseNewRelicClient:
                 raise ValueError(
                     f"request timed out after {effective_timeout}s — increase NEW_RELIC_TIMEOUT or narrow the query"
                 ) from e
-            if response.status_code not in _RETRYABLE_STATUS_CODES or attempt == _MAX_ATTEMPTS:
+            if response.status_code not in retryable or attempt == _MAX_ATTEMPTS:
                 return response
             wait = _retry_wait_seconds(response.headers.get("Retry-After"), attempt)
             logger.warning(
