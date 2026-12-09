@@ -286,10 +286,11 @@ class BaseNewRelicClient:
             if not cursor or (limit is not None and len(all_items) >= limit):
                 break
 
+        truncated = bool(cursor) and (limit is None or len(all_items) < limit)
         if limit is not None:
             all_items = all_items[:limit]
 
-        return PaginatedResult(items=all_items, total_count=total_count)
+        return PaginatedResult(items=all_items, total_count=total_count, truncated=truncated)
 
     async def entity_search_paginated(
         self, search_query: str, entity_fragment: str, *, limit: int | None = None

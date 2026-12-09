@@ -394,6 +394,25 @@ class TestTimeout:
 
 
 class TestPaginateGraphql:
+    @staticmethod
+    def _page(cursor: str | None) -> dict:
+        return {"data": {"page": {"entities": [{"name": "x"}], "nextCursor": cursor}}}
+
+    async def test_page_cap_marks_result_truncated(self):
+        client = BaseNewRelicClient(_make_config())
+        client.execute_graphql = AsyncMock(return_value=self._page("more"))
+        result = await client.paginate_graphql("q", {}, ["data", "page"], "entities", max_pages=2)
+        assert len(result.items) == 2
+        assert result.truncated is True
+
+    async def test_last_page_or_limit_is_not_truncated(self):
+        client = BaseNewRelicClient(_make_config())
+        client.execute_graphql = AsyncMock(side_effect=[self._page("more"), self._page(None)])
+        assert (await client.paginate_graphql("q", {}, ["data", "page"], "entities")).truncated is False
+        client.execute_graphql = AsyncMock(return_value=self._page("more"))
+        limited = await client.paginate_graphql("q", {}, ["data", "page"], "entities", limit=1)
+        assert limited.truncated is False
+
     async def test_single_page(self):
         client = BaseNewRelicClient(_make_config())
         mock_response = MagicMock()

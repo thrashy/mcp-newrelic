@@ -75,6 +75,8 @@ class ToolHandlerStrategy(ABC):
         if not items:
             return self._create_success_response(empty_message)
         text = f"Found {len(items)} {item_noun}:\n\n"
+        if isinstance(result, PaginatedResult) and result.truncated:
+            text = f"Found {len(items)} {item_noun} (stopped at the page limit; more exist):\n\n"
         for item in items:
             text += format_item(item)
         return self._create_success_response(text)
