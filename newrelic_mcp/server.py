@@ -26,8 +26,7 @@ from mcp.types import (
 from .client import NewRelicClient
 from .config import NewRelicConfig
 from .handlers import ResourceHandlers
-from .handlers.tool_definitions import get_all_tools
-from .handlers.tool_handlers import ToolHandlers
+from .handlers.tool_handlers import ToolHandlers, exposed_tools
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +84,7 @@ class NewRelicMCPServer:
         self, _context: ServerRequestContext[Any], _params: PaginatedRequestParams | None
     ) -> ListToolsResult:
         """List available New Relic tools"""
-        return ListToolsResult(tools=get_all_tools())
+        return ListToolsResult(tools=exposed_tools(self.config))
 
     async def handle_call_tool(
         self, _context: ServerRequestContext[Any], params: CallToolRequestParams

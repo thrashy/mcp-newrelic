@@ -186,6 +186,8 @@ Docker setup below: the image has no secret-store client installed.
 The server is **read-only by default**. Write tools (create/update/delete) are blocked unless you
 opt in, and destructive tools (update/delete/replace, plus muting-rule creation) require a second
 opt-in on top of writes. Calls are also pinned to the configured account unless overrides are enabled.
+Tools these settings block are left out of the tool list, and every listed tool carries MCP
+`readOnlyHint`/`destructiveHint` annotations.
 
 | Variable | CLI flag | Effect |
 | --- | --- | --- |

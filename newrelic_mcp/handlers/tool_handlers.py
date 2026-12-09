@@ -3,7 +3,7 @@
 import logging
 from typing import Any
 
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 from ..client import NewRelicClient
 from ..config import NewRelicConfig
@@ -75,6 +75,7 @@ from .strategies.monitoring import (
     InfrastructureHandler,
     QueryNRQLHandler,
 )
+from .tool_definitions import get_all_tools
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,43 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_service_level",
     }
 )
+
+
+def tool_access_error(config: NewRelicConfig, name: str) -> str | None:
+    """Enforce allow/deny lists and write/destructive gating. Returns an error message or None."""
+    allowed = config.effective_allowed_tools
+    if allowed is not None and name not in allowed:
+        return f"Tool '{name}' is not in the configured allowlist."
+    if name in config.effective_disabled_tools:
+        return f"Tool '{name}' is disabled by configuration."
+    if name in WRITE_TOOLS and not config.writes_enabled:
+        return (
+            f"Tool '{name}' is a write operation and writes are disabled. "
+            "Set NEW_RELIC_MCP_ENABLE_WRITES=true (or --enable-writes) to allow it."
+        )
+    if name in DESTRUCTIVE_TOOLS and not config.destructive_enabled:
+        return (
+            f"Tool '{name}' is destructive and destructive operations are disabled. "
+            "Set NEW_RELIC_MCP_ENABLE_DESTRUCTIVE=true (or --enable-destructive) to allow it."
+        )
+    return None
+
+
+def exposed_tools(config: NewRelicConfig) -> list[Tool]:
+    """The tools this configuration lets a client call, annotated with whether they change New Relic state."""
+    return [
+        tool.model_copy(
+            update={
+                "annotations": ToolAnnotations(
+                    read_only_hint=tool.name not in WRITE_TOOLS,
+                    destructive_hint=tool.name in DESTRUCTIVE_TOOLS,
+                    open_world_hint=True,
+                )
+            }
+        )
+        for tool in get_all_tools()
+        if tool_access_error(config, tool.name) is None
+    ]
 
 
 class ToolHandlers:
@@ -240,23 +278,7 @@ class ToolHandlers:
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
     def _validate_tool_access(self, name: str) -> str | None:
-        """Enforce allow/deny lists and write/destructive gating. Returns an error message or None."""
-        allowed = self.config.effective_allowed_tools
-        if allowed is not None and name not in allowed:
-            return f"Tool '{name}' is not in the configured allowlist."
-        if name in self.config.effective_disabled_tools:
-            return f"Tool '{name}' is disabled by configuration."
-        if name in WRITE_TOOLS and not self.config.writes_enabled:
-            return (
-                f"Tool '{name}' is a write operation and writes are disabled. "
-                "Set NEW_RELIC_MCP_ENABLE_WRITES=true (or --enable-writes) to allow it."
-            )
-        if name in DESTRUCTIVE_TOOLS and not self.config.destructive_enabled:
-            return (
-                f"Tool '{name}' is destructive and destructive operations are disabled. "
-                "Set NEW_RELIC_MCP_ENABLE_DESTRUCTIVE=true (or --enable-destructive) to allow it."
-            )
-        return None
+        return tool_access_error(self.config, name)
 
     def _resolve_account_id(
         self, arguments: dict[str, Any], requires_account_id: bool
