@@ -964,7 +964,11 @@ def get_alert_tools() -> list[Tool]:
         ),
         Tool(
             name="update_nrql_condition",
-            description="Update an existing NRQL alert condition",
+            description=(
+                "Update an existing NRQL alert condition; omitted fields keep their values. Threshold fields "
+                "change the term for `priority` (default: the CRITICAL term, or the only term) and keep every "
+                "other term. Passing a priority the condition has no term for adds one, which needs threshold."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -996,7 +1000,7 @@ def get_alert_tools() -> list[Tool]:
                     },
                     "priority": {
                         "type": "string",
-                        "description": "New alert priority (optional) — NerdGraph accepts only CRITICAL or WARNING",
+                        "description": "Which term the threshold fields change or add (CRITICAL or WARNING)",
                         "enum": ["CRITICAL", "WARNING"],
                     },
                     "aggregation_window": {

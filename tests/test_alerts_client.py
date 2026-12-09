@@ -449,6 +449,66 @@ class TestNRQLConditionThresholdOccurrences:
         assert term["threshold"] == 0.2
 
 
+_CRITICAL = {
+    "operator": "ABOVE",
+    "priority": "CRITICAL",
+    "threshold": 10.0,
+    "thresholdDuration": 300,
+    "thresholdOccurrences": "ALL",
+    "prediction": None,
+}
+_WARNING = {**_CRITICAL, "priority": "WARNING", "threshold": 5.0}
+
+
+class TestUpdateNRQLConditionTerms:
+    async def _update_terms(self, terms: list, **kwargs) -> list | ApiError:
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(side_effect=[_condition_response(terms=terms), _update_response()])
+        result = await client.update_nrql_condition("1234567", "c1", **kwargs)
+        if isinstance(result, ApiError):
+            return result
+        return client._base.execute_graphql.call_args.args[1]["condition"]["terms"]
+
+    async def test_warning_change_keeps_critical_term(self):
+        terms = await self._update_terms([_CRITICAL, _WARNING], priority="WARNING", threshold=7.0)
+        assert terms == [
+            {k: v for k, v in _CRITICAL.items() if v is not None},
+            {k: v for k, v in {**_WARNING, "threshold": 7.0}.items() if v is not None},
+        ]
+
+    async def test_default_targets_critical_and_keeps_warning(self):
+        terms = await self._update_terms([_WARNING, _CRITICAL], threshold=20.0)
+        assert [(t["priority"], t["threshold"]) for t in terms] == [("WARNING", 5.0), ("CRITICAL", 20.0)]
+
+    async def test_default_targets_only_term_when_no_critical(self):
+        terms = await self._update_terms([_WARNING], threshold=6.0)
+        assert [(t["priority"], t["threshold"]) for t in terms] == [("WARNING", 6.0)]
+
+    async def test_new_priority_adds_term_from_existing_shape(self):
+        terms = await self._update_terms([_CRITICAL], priority="WARNING", threshold=5.0)
+        assert terms[1] == {
+            "operator": "ABOVE",
+            "priority": "WARNING",
+            "threshold": 5.0,
+            "thresholdDuration": 300,
+            "thresholdOccurrences": "ALL",
+        }
+        assert terms[0]["threshold"] == 10.0
+
+    async def test_new_priority_without_threshold_is_rejected(self):
+        result = await self._update_terms([_CRITICAL], priority="WARNING", threshold_duration=600)
+        assert isinstance(result, ApiError)
+        assert "WARNING" in result.message
+
+    async def test_terms_omitted_without_threshold_fields(self):
+        client = _make_client()
+        client._base.execute_graphql = AsyncMock(
+            side_effect=[_condition_response(terms=[_CRITICAL]), _update_response()]
+        )
+        await client.update_nrql_condition("1234567", "c1", name="Cond")
+        assert "terms" not in client._base.execute_graphql.call_args.args[1]["condition"]
+
+
 class TestDeleteWorkflow:
     async def test_success(self):
         client = _make_client()

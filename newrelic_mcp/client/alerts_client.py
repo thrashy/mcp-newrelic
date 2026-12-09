@@ -56,6 +56,32 @@ def _signal_input(
     return signal
 
 
+_TERM_DEFAULTS = {"operator": "ABOVE", "thresholdDuration": 300, "thresholdOccurrences": "AT_LEAST_ONCE"}
+
+
+def _merge_term(
+    existing_terms: list[dict[str, Any]], priority: str | None, changes: dict[str, Any]
+) -> list[dict[str, Any]] | ApiError:
+    """Return every existing term with only the targeted priority's term changed, since NerdGraph replaces the list.
+
+    Without a priority the CRITICAL term is targeted, or the only term when there is no CRITICAL one.
+    """
+    terms = [{k: v for k, v in term.items() if v is not None} for term in existing_terms]
+    priorities = [str(term.get("priority", "")).upper() for term in terms]
+    if priority is None:
+        priority = priorities[0] if len(terms) == 1 else "CRITICAL"
+    priority = priority.upper()
+    updates = {k: v for k, v in changes.items() if v is not None}
+    for term in terms:
+        if str(term.get("priority", "")).upper() == priority:
+            term.update(updates)
+            return terms
+    if "threshold" not in updates:
+        return ApiError(f"The condition has no {priority} term; pass threshold to add one")
+    template = {k: v for k, v in (terms[0] if terms else _TERM_DEFAULTS).items() if k in _TERM_DEFAULTS}
+    return [*terms, {**_TERM_DEFAULTS, **template, **updates, "priority": priority}]
+
+
 class AlertsClient:
     """Client for New Relic alerts APIs"""
 
@@ -671,7 +697,18 @@ class AlertsClient:
                   enabled
                   type
                   nrql { query }
-                  terms { operator priority threshold thresholdDuration thresholdOccurrences }
+                  terms {
+                    operator
+                    priority
+                    threshold
+                    thresholdDuration
+                    thresholdOccurrences
+                    disableHealthStatusReporting
+                    disableEventCreation
+                  }
+                  ... on AlertsNrqlStaticCondition {
+                    terms { prediction { predictBy preferPredictionViolation } }
+                  }
                 }
               }
             }
@@ -744,12 +781,6 @@ class AlertsClient:
         }}
         """
 
-        needs_term_update = any(
-            v is not None for v in (threshold, threshold_operator, threshold_duration, priority, threshold_occurrences)
-        )
-        existing_terms = current.get("terms") or [{}]
-        existing_term = existing_terms[0]
-
         condition_config: dict[str, Any] = {}
         if name is not None:
             condition_config["name"] = name
@@ -762,22 +793,17 @@ class AlertsClient:
         signal = _signal_input(aggregation_window, aggregation_method, aggregation_delay, aggregation_timer)
         if signal:
             condition_config["signal"] = signal
-        if needs_term_update:
-            condition_config["terms"] = [
-                {
-                    "threshold": threshold if threshold is not None else existing_term.get("threshold", 0),
-                    "operator": threshold_operator
-                    if threshold_operator is not None
-                    else existing_term.get("operator", "ABOVE"),
-                    "thresholdDuration": threshold_duration
-                    if threshold_duration is not None
-                    else existing_term.get("thresholdDuration", 300),
-                    "thresholdOccurrences": threshold_occurrences
-                    if threshold_occurrences is not None
-                    else existing_term.get("thresholdOccurrences", "AT_LEAST_ONCE"),
-                    "priority": priority if priority is not None else existing_term.get("priority", "CRITICAL"),
-                }
-            ]
+        term_changes = {
+            "threshold": threshold,
+            "operator": threshold_operator,
+            "thresholdDuration": threshold_duration,
+            "thresholdOccurrences": threshold_occurrences,
+        }
+        if priority is not None or any(v is not None for v in term_changes.values()):
+            terms = _merge_term(current.get("terms") or [], priority, term_changes)
+            if isinstance(terms, ApiError):
+                return terms
+            condition_config["terms"] = terms
 
         return await self._base.execute_mutation(
             mutation,
