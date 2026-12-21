@@ -55,7 +55,10 @@ def _error_hint(error: dict[str, Any]) -> str:
     for prefix, hint in _ERROR_MESSAGE_HINTS.items():
         if message.startswith(prefix):
             return hint
-    return _ERROR_CLASS_HINTS.get((error.get("extensions") or {}).get("errorClass", ""), "")
+    extensions = error.get("extensions") or {}
+    if not str(extensions.get("errorCode")).startswith("NRDB:"):
+        return ""
+    return _ERROR_CLASS_HINTS.get(extensions.get("errorClass", ""), "")
 
 
 def _format_graphql_error(error: dict[str, Any]) -> str:
