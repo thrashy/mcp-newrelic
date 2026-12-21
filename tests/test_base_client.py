@@ -301,6 +301,23 @@ class TestExecuteHttpRequestErrorHints:
         assert message in text and hint in text and "NRDB:1102004" in text
         assert "locations" not in text
 
+    async def test_non_nrql_error_gets_no_nrql_hint(self):
+        client = BaseNewRelicClient(_make_config())
+        response = MagicMock()
+        response.json.return_value = {
+            "errors": [
+                {
+                    "message": "No entities found for the entity search query.",
+                    "path": ["changeTrackingCreateEvent"],
+                    "extensions": {"errorClass": "INVALID_INPUT", "classification": "DataFetchingException"},
+                }
+            ]
+        }
+        client._http_client.post = AsyncMock(return_value=response)
+        with pytest.raises(ValueError, match="No entities found") as raised:
+            await client._execute_http_request({"query": "mutation { a }"})
+        assert "Hint" not in str(raised.value)
+
     async def test_unknown_error_code_no_hint(self):
         client = BaseNewRelicClient(_make_config())
         mock_response = MagicMock()
