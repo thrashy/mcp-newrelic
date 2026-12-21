@@ -1,6 +1,15 @@
 """GraphQL utility functions for data extraction and query building."""
 
+import re
 from typing import Any
+
+
+def is_mutation(document: str) -> bool:
+    """Whether a GraphQL document could contain a mutation.
+
+    Matches the keyword anywhere, so a comment, fragment or second operation cannot hide one.
+    """
+    return re.search(r"\bmutation\b", document) is not None
 
 
 def extract_nested_data(result: dict[str, Any], path: list[str]) -> Any:

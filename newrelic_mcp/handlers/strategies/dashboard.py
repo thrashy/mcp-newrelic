@@ -25,22 +25,22 @@ class GetDashboardsHandler(ToolHandlerStrategy):
         result = await self.client.dashboards.get_dashboards(account_id, search=search, guid=guid, limit=limit)
 
         if isinstance(result, ApiError):
-            return self._handle_dashboard_error(result)
+            raise ToolError(self._dashboard_error_message(result))
 
-        return self._create_success_response(format_dashboard_list(result.items, search, guid, limit_display=50))
+        return self._create_success_response(
+            format_dashboard_list(result.items, search, guid, truncated=result.truncated)
+        )
 
-    def _handle_dashboard_error(self, error: ApiError) -> list[TextContent]:
-        """Handle dashboard retrieval errors"""
-        error_msg = (
+    def _dashboard_error_message(self, error: ApiError) -> str:
+        return (
             f"**Account Access Issue**\n\n"
             f"{error.message}\n\n"
             f"**Possible causes:**\n"
             f"1. **Wrong Account ID** - Double-check your New Relic account ID\n"
             f"2. **API Key Permissions** - Your API key may not have access to this account\n"
             f"3. **User API Key Required** - Ensure you're using a User API key, not an Ingest key\n"
-            f"4. **Account Region Mismatch** - Check if your account is in EU region (currently using {self.config.region})"
+            f"4. **Account Region Mismatch** - Check if your account is in EU region (currently using {self.config.effective_region})"
         )
-        return [TextContent(type="text", text=error_msg)]
 
 
 class CreateDashboardHandler(ToolHandlerStrategy):

@@ -45,16 +45,14 @@ class TestGetDashboardsHandler:
     async def test_error_response(self, mock_client, config):
         mock_client.dashboards.get_dashboards.return_value = ApiError("query failed")
         handler = GetDashboardsHandler(mock_client, config)
-        result = await handler.handle({}, "1234567")
-
-        assert "Error" in result[0].text or "query failed" in result[0].text
+        with pytest.raises(ToolError, match="query failed"):
+            await handler.handle({}, "1234567")
 
     async def test_no_account_access_error(self, mock_client, config):
         mock_client.dashboards.get_dashboards.return_value = ApiError("No entity search data for account 999")
         handler = GetDashboardsHandler(mock_client, config)
-        result = await handler.handle({}, "999")
-
-        assert "Account Access" in result[0].text
+        with pytest.raises(ToolError, match="Account Access"):
+            await handler.handle({}, "999")
 
     async def test_search_filter_passed(self, mock_client, config):
         mock_client.dashboards.get_dashboards.return_value = PaginatedResult(

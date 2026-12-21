@@ -409,10 +409,12 @@ def get_monitoring_tools() -> list[Tool]:
             description=(
                 "Execute a NRQL query against New Relic. "
                 "Common event types: Transaction, TransactionError, Span, Log, Metric, "
-                "KeyTransaction, ExternalCall, SyntheticCheck, PageView, MobileSession. "
+                "SyntheticCheck, PageView, MobileSession; SHOW EVENT TYPES lists the rest, and "
+                "SELECT keyset() FROM X lists an event type's attributes. "
+                "Attribute names and aliases containing an NRQL keyword need backticks (`url.full`, `jvm.memory.limit`). "
                 "Tips: Use SINCE X hours/days ago for time ranges (e.g. SINCE 3 hours ago). "
                 "For high-volume apps, use shorter time windows (1-3 hours) to avoid query timeouts. "
-                "Use TIMESERIES for trend data over time. Use FACET for grouping results. "
+                "Use TIMESERIES for trend data over time (max 366 buckets). Use FACET for grouping results. "
                 "Prefer uniqueCount() over uniques() for high-cardinality attributes. "
                 "Use LIMIT to cap result rows (default is 10 for FACET queries). "
                 "Time range formats: SINCE 1 hour ago, SINCE '2024-01-15 00:00:00', SINCE timestamp."
@@ -432,6 +434,23 @@ def get_monitoring_tools() -> list[Tool]:
                         "type": "string",
                         "description": "New Relic account ID (optional, uses default if not provided)",
                     },
+                },
+                "required": ["query"],
+            },
+        ),
+        Tool(
+            name="nerdgraph_query",
+            description=(
+                "Run any NerdGraph (New Relic GraphQL) document and return its data. Use it only when no other tool "
+                "covers the need, e.g. editing synthetic monitors, compound alert conditions or drop rules. Explore "
+                'the schema with introspection: { __type(name: "RootMutationType") { fields { name } } }. '
+                "Mutations change live New Relic configuration and may be disabled."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "GraphQL query or mutation document"},
+                    "variables": {"type": "object", "description": "GraphQL variables (optional)"},
                 },
                 "required": ["query"],
             },
@@ -525,7 +544,7 @@ def get_monitoring_tools() -> list[Tool]:
         ),
         Tool(
             name="get_deployments",
-            description="Get deployment markers and their impact",
+            description="List deployment markers and change tracking events, most recent first (up to 50)",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -539,6 +558,32 @@ def get_monitoring_tools() -> list[Tool]:
                         "default": 168,
                     },
                 },
+            },
+        ),
+        Tool(
+            name="create_deployment",
+            description=(
+                "Record a deployment of an entity in New Relic change tracking, so it shows as a marker on charts. "
+                "It cannot be deleted afterwards. Use entity_search to find the entity GUID."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "entity_guid": {"type": "string", "description": "GUID of the entity that was deployed"},
+                    "version": {"type": "string", "description": "Deployed version, e.g. v1.2.3"},
+                    "deployment_type": {
+                        "type": "string",
+                        "enum": ["BASIC", "BLUE_GREEN", "CANARY", "ROLLING", "SHADOW"],
+                        "default": "BASIC",
+                    },
+                    "commit": {"type": "string", "description": "Commit SHA (optional)"},
+                    "changelog": {"type": "string", "description": "Changelog text or URL (optional)"},
+                    "deep_link": {"type": "string", "description": "URL of the system that deployed it (optional)"},
+                    "description": {"type": "string", "description": "What was deployed (optional)"},
+                    "user": {"type": "string", "description": "Who or what deployed it (optional)"},
+                    "group_id": {"type": "string", "description": "Groups related changes across entities (optional)"},
+                },
+                "required": ["entity_guid", "version"],
             },
         ),
     ]

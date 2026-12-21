@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 
 import anyio
 import pytest
@@ -35,13 +36,15 @@ class TestServerSession:
         async with connected_session(server) as session:
             result = await session.initialize()
             assert result.server_info.name == "newrelic-mcp"
+            assert result.server_info.version == version("newrelic-mcp-server")
 
     async def test_list_tools_exposes_every_tool_with_a_schema(self, config):
         config.enable_writes = True
         config.enable_destructive = True
+        config.enable_nerdgraph = True
         async with connected_session(NewRelicMCPServer(config)) as session:
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert len(tools) == 59
+            assert len(tools) == 61
             assert all(tool.input_schema.get("type") == "object" for tool in tools.values())
             assert tools["query_nrql"].annotations.read_only_hint is True
             assert tools["create_alert_policy"].annotations.read_only_hint is False

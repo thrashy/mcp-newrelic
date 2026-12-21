@@ -473,15 +473,17 @@ class GetSyntheticResultsHandler(ToolHandlerStrategy):
         if results:
             passed = sum(1 for r in results if r.get("result") == "SUCCESS")
             failed = len(results) - passed
-            lines.append(f"Recent checks (last {hours}h): {len(results)} total, {passed} passed, {failed} failed")
+            scope = "most recent only; more exist" if data.get("truncated") else "total"
+            lines.append(f"Recent checks (last {hours}h): {len(results)} {scope}, {passed} passed, {failed} failed")
             lines.append("")
             lines.append("Last 10 checks:")
             for r in results[:10]:
                 status = "PASS" if r.get("result") == "SUCCESS" else "FAIL"
-                duration = r.get("duration", "?")
                 location = r.get("locationLabel", "?")
                 error = r.get("error", "")
-                line = f"  {status} {location} ({duration}ms)"
+                line = f"  {status} {location}"
+                if r.get("duration") is not None:
+                    line += f" ({r['duration']}ms)"
                 if error:
                     line += f" -- {error}"
                 lines.append(line)

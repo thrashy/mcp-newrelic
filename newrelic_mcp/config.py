@@ -57,6 +57,7 @@ class NewRelicConfig:
         self.timeout: int | None = None
         self.enable_writes: bool | None = None
         self.enable_destructive: bool | None = None
+        self.enable_nerdgraph: bool | None = None
         self.allow_account_override: bool | None = None
         self.allowed_tools: set[str] | None = None
         self.disabled_tools: set[str] | None = None
@@ -83,6 +84,16 @@ class NewRelicConfig:
     def destructive_enabled(self) -> bool:
         """Whether destructive write tools (update/delete/replace/suppress) may run."""
         return bool(self.enable_destructive)
+
+    @property
+    def mutations_enabled(self) -> bool:
+        """Whether raw NerdGraph mutations may run, which can both create and destroy."""
+        return self.writes_enabled and self.destructive_enabled
+
+    @property
+    def nerdgraph_enabled(self) -> bool:
+        """Whether raw NerdGraph documents may run. They can name any account the key can reach."""
+        return bool(self.enable_nerdgraph)
 
     @property
     def account_override_enabled(self) -> bool:
@@ -113,6 +124,7 @@ class NewRelicConfig:
             config.timeout = _parse_timeout(data.get("timeout"))
             config.enable_writes = _parse_bool(data.get("enable_writes"))
             config.enable_destructive = _parse_bool(data.get("enable_destructive"))
+            config.enable_nerdgraph = _parse_bool(data.get("enable_nerdgraph"))
             config.allow_account_override = _parse_bool(data.get("allow_account_override"))
             config.allowed_tools = _parse_tool_list(data.get("allowed_tools"))
             config.disabled_tools = _parse_tool_list(data.get("disabled_tools"))
@@ -131,6 +143,7 @@ class NewRelicConfig:
         config.timeout = args.timeout  # None when not provided (argparse default=None)
         config.enable_writes = getattr(args, "enable_writes", None)
         config.enable_destructive = getattr(args, "enable_destructive", None)
+        config.enable_nerdgraph = getattr(args, "enable_nerdgraph", None)
         config.allow_account_override = getattr(args, "allow_account_override", None)
         config.allowed_tools = _parse_tool_list(getattr(args, "allowed_tools", None))
         config.disabled_tools = _parse_tool_list(getattr(args, "disabled_tools", None))
@@ -146,6 +159,7 @@ class NewRelicConfig:
         config.timeout = _parse_timeout(os.getenv("NEW_RELIC_TIMEOUT"))
         config.enable_writes = _parse_bool(os.getenv("NEW_RELIC_MCP_ENABLE_WRITES"))
         config.enable_destructive = _parse_bool(os.getenv("NEW_RELIC_MCP_ENABLE_DESTRUCTIVE"))
+        config.enable_nerdgraph = _parse_bool(os.getenv("NEW_RELIC_MCP_ENABLE_NERDGRAPH"))
         config.allow_account_override = _parse_bool(os.getenv("NEW_RELIC_MCP_ALLOW_ACCOUNT_OVERRIDE"))
         config.allowed_tools = _parse_tool_list(os.getenv("NEW_RELIC_MCP_ALLOWED_TOOLS"))
         config.disabled_tools = _parse_tool_list(os.getenv("NEW_RELIC_MCP_DISABLED_TOOLS"))
@@ -161,6 +175,9 @@ class NewRelicConfig:
         merged.enable_writes = other.enable_writes if other.enable_writes is not None else self.enable_writes
         merged.enable_destructive = (
             other.enable_destructive if other.enable_destructive is not None else self.enable_destructive
+        )
+        merged.enable_nerdgraph = (
+            other.enable_nerdgraph if other.enable_nerdgraph is not None else self.enable_nerdgraph
         )
         merged.allow_account_override = (
             other.allow_account_override if other.allow_account_override is not None else self.allow_account_override

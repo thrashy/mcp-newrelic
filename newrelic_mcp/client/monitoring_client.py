@@ -18,6 +18,9 @@ OTEL_HTTP_DURATION = "http.server.request.duration"
 OTEL_HTTP_ERROR = "http.response.status_code >= 500 OR error.type IS NOT NULL"
 
 INCIDENT_LIMIT = 50
+HOST_LIMIT = 50
+DEPLOYMENT_LIMIT = 50
+NOTIFICATION_LIMIT = 100
 # max(timestamp) comes first because NRQL orders facets by the first aggregate.
 _INCIDENT_SELECT = ", ".join(
     [
@@ -50,20 +53,13 @@ class MonitoringClient:
     def __init__(self, base: BaseNewRelicClient):
         self._base = base
 
-    async def _query_nrql_with_fallback(
-        self, account_id: str, primary: str, fallback: str, operation: str
-    ) -> list[dict[str, Any]] | ApiError:
-        """Try a NRQL query; on failure, try a fallback query."""
+    async def _query_capped(self, account_id: str, query: str, cap: int, operation: str) -> PaginatedResult | ApiError:
+        """Run a NRQL query for up to cap rows, flagging the result when more exist."""
         try:
-            result = await self._base.query_nrql(account_id, primary)
-            return extract_nrql_results(result) or []
+            result = await self._base.query_nrql(account_id, f"{query} LIMIT {cap + 1}")
+            return PaginatedResult.capped(extract_nrql_results(result), cap)
         except API_ERRORS as e:
-            logger.warning("%s primary query failed, trying fallback: %s", operation, e)
-            try:
-                result = await self._base.query_nrql(account_id, fallback)
-                return extract_nrql_results(result) or []
-            except API_ERRORS as e2:
-                return handle_api_error(operation, e2)
+            return handle_api_error(operation, e)
 
     async def _query_otel_http(
         self, account_id: str, service_name: str, hours: int, select: str
@@ -205,18 +201,13 @@ class MonitoringClient:
         except API_ERRORS as e:
             return handle_api_error("get performance metrics", e)
 
-    async def get_infrastructure_hosts(self, account_id: str, hours: int = 1) -> list[dict[str, Any]] | ApiError:
+    async def get_infrastructure_hosts(self, account_id: str, hours: int = 1) -> PaginatedResult | ApiError:
         """Get infrastructure hosts and their metrics"""
-        return await self._query_nrql_with_fallback(
-            account_id,
-            (
-                f"SELECT latest(cpuPercent) as cpu_percent, latest(memoryUsedPercent) as memory_percent, "
-                f"latest(diskUsedPercent) as disk_percent FROM SystemSample "
-                f"FACET hostname SINCE {hours} hours ago LIMIT 50"
-            ),
-            f"SELECT uniques(hostname) as hosts FROM SystemSample SINCE {hours} hours ago LIMIT 50",
-            "get infrastructure hosts",
+        query = (
+            f"SELECT latest(cpuPercent) as cpu_percent, latest(memoryUsedPercent) as memory_percent, "
+            f"latest(diskUsedPercent) as disk_percent FROM SystemSample FACET hostname SINCE {hours} hours ago"
         )
+        return await self._query_capped(account_id, query, HOST_LIMIT, "get infrastructure hosts")
 
     async def get_alert_violations(self, account_id: str, hours: int = 24) -> PaginatedResult | ApiError:
         """Incidents in the window whose latest event is still 'open'"""
@@ -224,7 +215,7 @@ class MonitoringClient:
 
     async def get_notifications(
         self, account_id: str, hours: int = 24, workflow_name: str | None = None, failed_only: bool = False
-    ) -> list[dict[str, Any]] | ApiError:
+    ) -> PaginatedResult | ApiError:
         """Workflow notification attempts (NrAiNotification), most recent first"""
         filters = []
         if workflow_name:
@@ -234,16 +225,13 @@ class MonitoringClient:
         where = f"WHERE {' AND '.join(filters)} " if filters else ""
         query = (
             "SELECT timestamp, issueName, workflowName, destinationType, destinationName, status, "
-            f"notificationResult, trigger, issueLink FROM NrAiNotification {where}SINCE {hours} hours ago LIMIT 100"
+            f"notificationResult, trigger, issueLink FROM NrAiNotification {where}SINCE {hours} hours ago"
         )
-        try:
-            return extract_nrql_results(await self._base.query_nrql(account_id, query)) or []
-        except API_ERRORS as e:
-            return handle_api_error("get notifications", e)
+        return await self._query_capped(account_id, query, NOTIFICATION_LIMIT, "get notifications")
 
     async def get_deployments(
         self, account_id: str, app_name: str | None = None, hours: int = 168
-    ) -> list[dict[str, Any]] | ApiError:
+    ) -> PaginatedResult | ApiError:
         """Get deployment markers and change tracking events"""
         where = ""
         if app_name:
@@ -251,9 +239,42 @@ class MonitoringClient:
             where = f"WHERE entity.name = '{safe_name}' OR appName = '{safe_name}' "
         query = (
             "SELECT eventType(), entity.name, appName, version, revision, commit, user, description, "
-            f"category, type, timestamp FROM Deployment, ChangeTrackingEvent {where}SINCE {hours} hours ago LIMIT 50"
+            f"category, type, timestamp FROM Deployment, ChangeTrackingEvent {where}SINCE {hours} hours ago"
         )
-        try:
-            return extract_nrql_results(await self._base.query_nrql(account_id, query)) or []
-        except API_ERRORS as e:
-            return handle_api_error("get deployments", e)
+        return await self._query_capped(account_id, query, DEPLOYMENT_LIMIT, "get deployments")
+
+    async def create_deployment(
+        self,
+        entity_guid: str,
+        version: str,
+        *,
+        deployment_type: str = "BASIC",
+        commit: str | None = None,
+        changelog: str | None = None,
+        deep_link: str | None = None,
+        description: str | None = None,
+        user: str | None = None,
+        group_id: str | None = None,
+    ) -> dict[str, Any] | ApiError:
+        """Record a deployment of an entity as a change tracking event"""
+        mutation = """
+        mutation($event: ChangeTrackingCreateEventInput!) {
+          changeTrackingCreateEvent(changeTrackingEvent: $event) {
+            changeTrackingEvent { changeTrackingId timestamp entity { guid name } }
+            messages
+          }
+        }
+        """
+        deployment = {"version": version, "commit": commit, "changelog": changelog, "deepLink": deep_link}
+        details = {"description": description, "user": user, "groupId": group_id}
+        event = {
+            "entitySearch": {"query": f"id = '{escape_nrql_string(entity_guid)}'"},
+            "categoryAndTypeData": {
+                "kind": {"category": "DEPLOYMENT", "type": deployment_type},
+                "categoryFields": {"deployment": {k: v for k, v in deployment.items() if v is not None}},
+            },
+            **{k: v for k, v in details.items() if v is not None},
+        }
+        return await self._base.execute_mutation(
+            mutation, {"event": event}, "changeTrackingCreateEvent", "create deployment"
+        )

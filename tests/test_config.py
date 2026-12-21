@@ -224,3 +224,18 @@ class TestIsValid:
         cfg = NewRelicConfig()
         cfg.api_key = "NRAK-x"
         assert not cfg.is_valid()
+
+
+def test_raw_nerdgraph_setting_from_every_source(monkeypatch, tmp_path):
+    assert NewRelicConfig().nerdgraph_enabled is False
+
+    monkeypatch.setenv("NEW_RELIC_MCP_ENABLE_NERDGRAPH", "true")
+    assert NewRelicConfig.from_env().nerdgraph_enabled is True
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"enable_nerdgraph": False}))
+    merged = NewRelicConfig.from_env().merge_with(NewRelicConfig.from_file(str(path)))
+    assert merged.nerdgraph_enabled is False
+
+    args = argparse.Namespace(api_key=None, account_id=None, region=None, timeout=None, enable_nerdgraph=True)
+    assert merged.merge_with(NewRelicConfig.from_args(args)).nerdgraph_enabled is True

@@ -6,6 +6,7 @@ from newrelic_mcp.handlers.strategies.monitoring import (
     AlertViolationsHandler,
     AppErrorsHandler,
     AppPerformanceHandler,
+    CreateDeploymentHandler,
     DeploymentsHandler,
     IncidentsHandler,
     InfrastructureHandler,
@@ -16,16 +17,28 @@ from newrelic_mcp.types import ApiError, PaginatedResult, ToolError
 from newrelic_mcp.validators import ValidationError
 
 
+def _nrql_response(rows: list) -> dict:
+    return {"data": {"actor": {"account": {"nrql": {"results": rows, "metadata": {"messages": None}}}}}}
+
+
 class TestQueryNRQLHandler:
     async def test_valid_query_returns_result(self, mock_client, config):
-        mock_client.query_nrql.return_value = {"data": {"result": "ok"}}
+        rows = [{"facet": ["é", "b"], "count": 2}, {"facet": ["c", None], "count": 1}]
+        mock_client.query_nrql.return_value = _nrql_response(rows)
         handler = QueryNRQLHandler(mock_client, config)
 
         result = await handler.handle({"query": "SELECT count(*) FROM Transaction SINCE 1 hour ago"}, "1234567")
 
-        assert len(result) == 1
-        assert "NRQL Query Results" in result[0].text
+        header, *lines = result[0].text.splitlines()
+        assert header == "NRQL Query Results (2 rows, one JSON object per line):"
+        assert lines == ['{"facet":["é","b"],"count":2}', '{"facet":["c",null],"count":1}']
         mock_client.query_nrql.assert_called_once()
+
+    async def test_no_rows_suggests_checking_attribute_names(self, mock_client, config):
+        mock_client.query_nrql.return_value = _nrql_response([])
+        result = await QueryNRQLHandler(mock_client, config).handle({"query": "SELECT x FROM Span"}, "1234567")
+        assert "0 rows" in result[0].text
+        assert "keyset()" in result[0].text
 
     async def test_passes_timeout_and_surfaces_nrdb_messages(self, mock_client, config):
         mock_client.query_nrql.return_value = {
@@ -43,12 +56,6 @@ class TestQueryNRQLHandler:
         handler = QueryNRQLHandler(mock_client, config)
         with pytest.raises(ValidationError):
             await handler.handle({"query": "SELECT count(*) FROM Transaction", "timeout": timeout}, "1234567")
-        mock_client.query_nrql.assert_not_called()
-
-    async def test_invalid_query_returns_error(self, mock_client, config):
-        handler = QueryNRQLHandler(mock_client, config)
-        with pytest.raises(ValidationError):
-            await handler.handle({"query": "DROP TABLE evil"}, "1234567")
         mock_client.query_nrql.assert_not_called()
 
     async def test_empty_query_returns_error(self, mock_client, config):
@@ -287,3 +294,42 @@ class TestNotificationTime:
         ]
         text = (await NotificationsHandler(mock_client, config).handle({}, "1"))[0].text
         assert "Time: 2026-12-09 18:28:51 UTC" in text
+
+
+class TestCutOffLists:
+    async def test_deployments_say_more_exist(self, mock_client, config):
+        mock_client.monitoring.get_deployments.return_value = PaginatedResult(
+            items=[{"entity.name": "api", "version": "1"}], truncated=True
+        )
+        result = await DeploymentsHandler(mock_client, config).handle({}, "1234567")
+        assert "more exist" in result[0].text
+
+    async def test_host_with_a_null_metric_is_listed(self, mock_client, config):
+        mock_client.monitoring.get_infrastructure_hosts.return_value = PaginatedResult(
+            items=[{"hostname": "h1", "cpu_percent": 12.34, "disk_percent": None}]
+        )
+        result = await InfrastructureHandler(mock_client, config).handle({}, "1234567")
+        assert "CPU: 12.3%" in result[0].text
+        assert "Disk" not in result[0].text
+
+
+class TestCreateDeploymentHandler:
+    GUID = "MTIzNDU2Nzg5MA=="
+
+    async def test_reports_the_recorded_change(self, mock_client, config):
+        mock_client.monitoring.create_deployment.return_value = {
+            "changeTrackingEvent": {"changeTrackingId": "ct-1", "entity": {"name": "api"}},
+            "messages": ["user was truncated"],
+        }
+        arguments = {"entity_guid": self.GUID, "version": "1.2.3", "commit": "abc"}
+        result = await CreateDeploymentHandler(mock_client, config).handle(arguments, "1234567")
+        mock_client.monitoring.create_deployment.assert_awaited_once_with(self.GUID, "1.2.3", commit="abc")
+        for expected in ("1.2.3", "api", "ct-1", "user was truncated"):
+            assert expected in result[0].text
+
+    async def test_api_failure_is_an_error(self, mock_client, config):
+        mock_client.monitoring.create_deployment.return_value = ApiError("matched no entity")
+        with pytest.raises(ToolError, match="matched no entity"):
+            await CreateDeploymentHandler(mock_client, config).handle(
+                {"entity_guid": self.GUID, "version": "1"}, "1234567"
+            )

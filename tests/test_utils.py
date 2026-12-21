@@ -95,10 +95,10 @@ class TestFormatDashboardList:
         result = format_dashboard_list(dashboards, limit_display=3)
         assert "... and 7 more" in result
 
-    def test_200_cap_note(self):
-        dashboards = [{"name": f"D{i}", "guid": f"g{i}", "createdAt": "2026"} for i in range(200)]
-        result = format_dashboard_list(dashboards)
-        assert "caps results at 200" in result
+    def test_cut_off_note(self):
+        dashboards = [{"name": "D", "guid": "g", "createdAt": "2026"}]
+        assert "more exist" in format_dashboard_list(dashboards, search="D", truncated=True)
+        assert "more exist" not in format_dashboard_list(dashboards, search="D")
 
     def test_guid_header(self):
         result = format_dashboard_list([{"name": "D", "guid": "abc", "createdAt": "2026"}], guid="abc")

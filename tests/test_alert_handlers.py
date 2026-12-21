@@ -89,7 +89,7 @@ class TestListAlertPoliciesHandler:
             items=[{"id": "1", "name": "P"}], truncated=True
         )
         result = await ListAlertPoliciesHandler(mock_client, config).handle({}, "1234567")
-        assert "stopped at the page limit; more exist" in result[0].text
+        assert "stopped at the limit; more exist" in result[0].text
 
     async def test_no_policies(self, mock_client, config):
         mock_client.alerts.get_alert_policies.return_value = PaginatedResult(items=[])

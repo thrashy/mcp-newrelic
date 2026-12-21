@@ -14,7 +14,7 @@ import httpx
 from ..config import NewRelicConfig
 from ..types import ApiError, DecodedEntityGuid, PaginatedResult
 from ..utils.error_handling import API_ERRORS, handle_api_error
-from ..utils.graphql_helpers import extract_nested_data
+from ..utils.graphql_helpers import extract_nested_data, is_mutation
 from ..utils.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,13 @@ _ERROR_CLASS_HINTS: dict[str, str] = {
     ),
     "INVALID_INPUT": "Invalid NRQL. Check the syntax, function names and attribute names.",
 }
+_ERROR_MESSAGE_HINTS: dict[str, str] = {
+    "NRQL Syntax Error": (
+        "Invalid NRQL. Attribute names and aliases that contain an NRQL keyword need backticks, "
+        "e.g. `url.full`, `jvm.memory.limit`, AS `limit`."
+    ),
+    "TIMESERIES supports a maximum": "Use a wider bucket, a shorter time range, or TIMESERIES MAX.",
+}
 
 NRQL_DEFAULT_TIMEOUT_SECONDS = 60
 NRQL_MAX_TIMEOUT_SECONDS = 120
@@ -43,8 +50,26 @@ _MAX_RETRY_WAIT_SECONDS = 10.0
 _DEBUG_LOG_MAX_CHARS = 2000
 
 
-def _is_mutation(payload: dict[str, Any]) -> bool:
-    return str(payload.get("query", "")).lstrip().startswith("mutation")
+def _error_hint(error: dict[str, Any]) -> str:
+    message = str(error.get("message"))
+    for prefix, hint in _ERROR_MESSAGE_HINTS.items():
+        if message.startswith(prefix):
+            return hint
+    return _ERROR_CLASS_HINTS.get((error.get("extensions") or {}).get("errorClass", ""), "")
+
+
+def _format_graphql_error(error: dict[str, Any]) -> str:
+    extensions = dict(error.get("extensions") or {})
+    extensions.pop("errorClass", None)
+    code = extensions.pop("errorCode", None)
+    text = str(error.get("message"))
+    if code:
+        text += f" ({code})"
+    if error.get("path"):
+        text += f" at {'.'.join(str(part) for part in error['path'])}"
+    if extensions:
+        text += f" {extensions}"
+    return text
 
 
 def _retry_wait_seconds(retry_after: str | None, attempt: int) -> float:
@@ -78,7 +103,7 @@ class BaseNewRelicClient:
     async def _post_with_retry(self, payload: dict[str, Any], timeout: float | None = None) -> httpx.Response:
         """POST to /graphql, retrying rate-limit and transient gateway errors with backoff."""
         effective_timeout = timeout or self.config.effective_timeout
-        retryable = _MUTATION_RETRYABLE_STATUS_CODES if _is_mutation(payload) else _RETRYABLE_STATUS_CODES
+        retryable = _MUTATION_RETRYABLE_STATUS_CODES if is_mutation(payload["query"]) else _RETRYABLE_STATUS_CODES
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
                 response = await self._http_client.post("/graphql", json=payload, timeout=effective_timeout)
@@ -106,13 +131,10 @@ class BaseNewRelicClient:
         result: dict[str, Any] = response.json()
 
         if "errors" in result:
-            errors = result["errors"]
-            safe_errors = redact_secrets(str(errors))
+            errors = result["errors"] or []
+            safe_errors = redact_secrets("; ".join(_format_graphql_error(e) for e in errors))
             logger.error("GraphQL errors: %s", safe_errors)
-            hint = ""
-            if errors and isinstance(errors, list):
-                error_class = (errors[0].get("extensions") or {}).get("errorClass", "")
-                hint = _ERROR_CLASS_HINTS.get(error_class, "")
+            hint = _error_hint(errors[0]) if errors else ""
             msg = f"GraphQL query failed: {safe_errors}"
             if hint:
                 msg += f"\nHint: {hint}"
@@ -295,7 +317,7 @@ class BaseNewRelicClient:
             if not cursor or (limit is not None and len(all_items) >= limit):
                 break
 
-        truncated = bool(cursor) and (limit is None or len(all_items) < limit)
+        truncated = bool(cursor) or (limit is not None and len(all_items) > limit)
         if limit is not None:
             all_items = all_items[:limit]
 

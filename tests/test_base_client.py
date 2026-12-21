@@ -274,6 +274,33 @@ class TestExecuteHttpRequestErrorHints:
         with pytest.raises(ValueError, match="Invalid NRQL"):
             await client._execute_http_request({"query": "test"})
 
+    @pytest.mark.parametrize(
+        "message,hint",
+        [
+            ("NRQL Syntax Error: Error at line 1 position 150, unexpected 'full'", "`url.full`"),
+            ("TIMESERIES supports a maximum of 366 buckets. Query has 1700.", "TIMESERIES MAX"),
+        ],
+    )
+    async def test_common_nrql_mistakes_get_a_specific_hint(self, message, hint):
+        client = BaseNewRelicClient(_make_config())
+        response = MagicMock()
+        response.json.return_value = {
+            "errors": [
+                {
+                    "message": message,
+                    "path": ["actor", "account", "nrql"],
+                    "locations": [{"line": 5, "column": 25}],
+                    "extensions": {"errorClass": "INVALID_INPUT", "errorCode": "NRDB:1102004"},
+                }
+            ]
+        }
+        client._http_client.post = AsyncMock(return_value=response)
+        with pytest.raises(ValueError) as raised:
+            await client._execute_http_request({"query": "test"})
+        text = str(raised.value)
+        assert message in text and hint in text and "NRDB:1102004" in text
+        assert "locations" not in text
+
     async def test_unknown_error_code_no_hint(self):
         client = BaseNewRelicClient(_make_config())
         mock_response = MagicMock()
@@ -408,13 +435,16 @@ class TestPaginateGraphql:
         assert len(result.items) == 2
         assert result.truncated is True
 
-    async def test_last_page_or_limit_is_not_truncated(self):
+    async def test_only_dropped_items_mark_result_truncated(self):
         client = BaseNewRelicClient(_make_config())
         client.execute_graphql = AsyncMock(side_effect=[self._page("more"), self._page(None)])
         assert (await client.paginate_graphql("q", {}, ["data", "page"], "entities")).truncated is False
         client.execute_graphql = AsyncMock(return_value=self._page("more"))
         limited = await client.paginate_graphql("q", {}, ["data", "page"], "entities", limit=1)
-        assert limited.truncated is False
+        assert limited.truncated is True
+        client.execute_graphql = AsyncMock(return_value=self._page(None))
+        exact = await client.paginate_graphql("q", {}, ["data", "page"], "entities", limit=1)
+        assert exact.truncated is False
 
     async def test_single_page(self):
         client = BaseNewRelicClient(_make_config())

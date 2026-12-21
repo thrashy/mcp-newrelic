@@ -48,3 +48,8 @@ class PaginatedResult:
     items: list[dict[str, Any]] = field(default_factory=list)
     total_count: int | None = None
     truncated: bool = False
+
+    @classmethod
+    def capped(cls, rows: list[dict[str, Any]], cap: int) -> "PaginatedResult":
+        """Keep the first cap rows of a query that asked for cap + 1, so dropped rows are reported."""
+        return cls(items=rows[:cap], truncated=len(rows) > cap)

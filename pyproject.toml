@@ -1,6 +1,6 @@
 [project]
 name = "newrelic-mcp-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "New Relic MCP Server"
 readme = "README.md"
 license = {text = "MIT"}
@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.0.0,<3.0.0",
     "httpx>=0.25.0,<1.0.0",
+    "jsonschema>=4.20.0,<5.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
 ]
 
@@ -33,6 +34,7 @@ dev = [
     "pytest>=9.0.0",
     "pytest-asyncio>=1.0.0",
     "ruff>=0.14.0",
+    "types-jsonschema>=4.20.0",
 ]
 
 [tool.pytest.ini_options]

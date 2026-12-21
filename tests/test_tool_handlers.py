@@ -87,3 +87,35 @@ class TestDispatch:
         result = await handlers.handle_tool_call("list_alert_policies", {})
         assert "Error executing list_alert_policies" in result.content[0].text
         assert "boom" in result.content[0].text
+
+
+class TestArgumentChecks:
+    @pytest.mark.parametrize(
+        "tool,arguments,expected",
+        [
+            ("query_nrql", {}, ["'query' is a required property"]),
+            (
+                "query_nrql",
+                {"nrql": "SELECT 1"},
+                ["'nrql' was unexpected", "'query' is a required", "account_id, query"],
+            ),
+            ("entity_search", {"limit": "ten"}, ["limit: 'ten' is not of type 'integer'"]),
+            ("entity_search", {"tags": [{"key": "a"}]}, ["tags[0]: 'value' is a required property"]),
+        ],
+    )
+    async def test_bad_arguments_are_named(self, mock_client, config, tool, arguments, expected):
+        result = await ToolHandlers(mock_client, config).handle_tool_call(tool, arguments)
+        assert result.is_error is True
+        for text in expected:
+            assert text in result.content[0].text
+        mock_client.query_nrql.assert_not_called()
+        mock_client.entities.entity_search.assert_not_called()
+
+    async def test_rejected_values_are_redacted_and_shortened(self, mock_client, config):
+        config.enable_writes = True
+        handlers = ToolHandlers(mock_client, config)
+        arguments = {"name": "d", "type": "EMAIL", "properties": "NRAK-SECRETVALUE " + "x" * 5000}
+        result = await handlers.handle_tool_call("create_notification_destination", arguments)
+        assert result.is_error is True
+        assert "SECRETVALUE" not in result.content[0].text
+        assert len(result.content[0].text) < 600

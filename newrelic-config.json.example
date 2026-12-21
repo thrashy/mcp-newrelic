@@ -5,5 +5,6 @@
   "timeout": 30,
   "enable_writes": false,
   "enable_destructive": false,
+  "enable_nerdgraph": false,
   "allow_account_override": false
 }

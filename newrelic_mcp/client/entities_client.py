@@ -7,12 +7,14 @@ Handles entity search, tagging, service levels, and synthetic monitors.
 import logging
 from typing import Any
 
-from ..types import ApiError
+from ..types import ApiError, PaginatedResult
 from ..utils.error_handling import API_ERRORS, handle_api_error
 from ..utils.graphql_helpers import escape_nrql_string, extract_nrql_results
 from .base_client import BaseNewRelicClient
 
 logger = logging.getLogger(__name__)
+
+SYNTHETIC_CHECK_LIMIT = 50
 
 
 def _sli_compliance(row: dict[str, Any]) -> float | None:
@@ -50,7 +52,7 @@ class EntitiesClient:
         tags: list[dict[str, str]] | None = None,
         limit: int = 25,
         minimal_output: bool = False,
-    ) -> list[dict[str, Any]] | ApiError:
+    ) -> PaginatedResult | ApiError:
         """Search for entities using NerdGraph entitySearch with cursor-based pagination.
 
         Args:
@@ -121,8 +123,7 @@ class EntitiesClient:
         effective_limit = min(limit, 200)
 
         try:
-            result = await self._base.entity_search_paginated(query_string, entity_fragment, limit=effective_limit)
-            return result.items
+            return await self._base.entity_search_paginated(query_string, entity_fragment, limit=effective_limit)
         except API_ERRORS as e:
             return handle_api_error("entity search", e)
 
@@ -413,7 +414,7 @@ class EntitiesClient:
             entity = entity_result.get("data", {}).get("actor", {}).get("entity", {})
             monitor_id = entity.get("monitorId")
 
-            results: dict[str, Any] = {"entity": entity, "results": []}
+            results: dict[str, Any] = {"entity": entity, "results": [], "truncated": False}
 
             if monitor_id:
                 nrql_query = (
@@ -421,10 +422,11 @@ class EntitiesClient:
                     f"FROM SyntheticCheck "
                     f"WHERE monitorId = '{escape_nrql_string(monitor_id)}' "
                     f"SINCE {hours} hours ago "
-                    f"ORDER BY timestamp DESC LIMIT 50"
+                    f"ORDER BY timestamp DESC LIMIT {SYNTHETIC_CHECK_LIMIT + 1}"
                 )
                 nrql_result = await self._base.query_nrql(account_id, nrql_query)
-                results["results"] = extract_nrql_results(nrql_result)
+                checks = PaginatedResult.capped(extract_nrql_results(nrql_result), SYNTHETIC_CHECK_LIMIT)
+                results.update(results=checks.items, truncated=checks.truncated)
 
             return results
         except API_ERRORS as e:

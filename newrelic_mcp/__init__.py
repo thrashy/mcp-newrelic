@@ -5,4 +5,6 @@ A Model Context Protocol server that provides tools and resources for interactin
 Supports querying applications, metrics, incidents, dashboards, and managing alerts.
 """
 
-__version__ = "1.0.0"
+from importlib.metadata import version
+
+__version__ = version("newrelic-mcp-server")

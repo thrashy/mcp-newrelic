@@ -111,7 +111,7 @@ class ResourceHandlers:
         if isinstance(result, ApiError):
             return format_resource_error(result, "New Relic Dashboards")
 
-        return "# New Relic Dashboards\n\n" + format_dashboard_list(result.items)
+        return "# New Relic Dashboards\n\n" + format_dashboard_list(result.items, truncated=result.truncated)
 
     @staticmethod
     def _render_list(

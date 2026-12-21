@@ -1,8 +1,10 @@
 """Tool handlers for New Relic MCP Server."""
 
 import logging
+from itertools import islice
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 from ..client import NewRelicClient
@@ -71,12 +73,14 @@ from .strategies.monitoring import (
     AlertViolationsHandler,
     AppErrorsHandler,
     AppPerformanceHandler,
+    CreateDeploymentHandler,
     DeploymentsHandler,
     IncidentsHandler,
     InfrastructureHandler,
     NotificationsHandler,
     QueryNRQLHandler,
 )
+from .strategies.nerdgraph import NerdGraphQueryHandler
 from .tool_definitions import get_all_tools
 
 logger = logging.getLogger(__name__)
@@ -117,6 +121,7 @@ WRITE_TOOLS = frozenset(
         "create_service_level",
         "update_service_level",
         "delete_service_level",
+        "create_deployment",
     }
 )
 
@@ -149,6 +154,36 @@ DESTRUCTIVE_TOOLS = frozenset(
 )
 
 
+# account_id is accepted everywhere, including on tools that do not publish it.
+_ARGUMENT_VALIDATORS = {
+    tool.name: Draft202012Validator(
+        {
+            **tool.input_schema,
+            "properties": {**tool.input_schema.get("properties", {}), "account_id": {"type": ["string", "integer"]}},
+            "additionalProperties": False,
+        }
+    )
+    for tool in get_all_tools()
+}
+_MAX_ARGUMENT_ERRORS = 5
+_MAX_ARGUMENT_ERROR_CHARS = 300
+
+
+def argument_error(name: str, arguments: dict[str, Any]) -> str | None:
+    """Check arguments against the tool's input schema, which the low-level MCP server does not do itself."""
+    lines = []
+    for error in islice(_ARGUMENT_VALIDATORS[name].iter_errors(arguments), _MAX_ARGUMENT_ERRORS):
+        message = redact_secrets(error.message)
+        if len(message) > _MAX_ARGUMENT_ERROR_CHARS:
+            half = _MAX_ARGUMENT_ERROR_CHARS // 2
+            message = f"{message[:half]}...{message[-half:]}"
+        location = error.json_path.removeprefix("$").removeprefix(".")
+        lines.append(f"{location}: {message}" if location else message)
+        if error.validator == "additionalProperties" and not location:
+            lines.append(f"Valid arguments: {', '.join(sorted(error.schema['properties']))}")
+    return "\n".join([f"Invalid arguments for {name}:", *lines]) if lines else None
+
+
 def tool_access_error(config: NewRelicConfig, name: str) -> str | None:
     """Enforce allow/deny lists and write/destructive gating. Returns an error message or None."""
     allowed = config.effective_allowed_tools
@@ -156,6 +191,11 @@ def tool_access_error(config: NewRelicConfig, name: str) -> str | None:
         return f"Tool '{name}' is not in the configured allowlist."
     if name in config.effective_disabled_tools:
         return f"Tool '{name}' is disabled by configuration."
+    if name == "nerdgraph_query" and not config.nerdgraph_enabled:
+        return (
+            f"Tool '{name}' runs raw NerdGraph and is disabled. "
+            "Set NEW_RELIC_MCP_ENABLE_NERDGRAPH=true (or --enable-nerdgraph) to allow it."
+        )
     if name in WRITE_TOOLS and not config.writes_enabled:
         return (
             f"Tool '{name}' is a write operation and writes are disabled. "
@@ -171,12 +211,13 @@ def tool_access_error(config: NewRelicConfig, name: str) -> str | None:
 
 def exposed_tools(config: NewRelicConfig) -> list[Tool]:
     """The tools this configuration lets a client call, annotated with whether they change New Relic state."""
+    raw_mutations = {"nerdgraph_query"} if config.mutations_enabled else set()
     return [
         tool.model_copy(
             update={
                 "annotations": ToolAnnotations(
-                    read_only_hint=tool.name not in WRITE_TOOLS,
-                    destructive_hint=tool.name in DESTRUCTIVE_TOOLS,
+                    read_only_hint=tool.name not in WRITE_TOOLS | raw_mutations,
+                    destructive_hint=tool.name in DESTRUCTIVE_TOOLS | raw_mutations,
                     open_world_hint=True,
                 )
             }
@@ -194,12 +235,14 @@ class ToolHandlers:
         self.config = config
         self._strategies = {
             "query_nrql": QueryNRQLHandler(client, config),
+            "nerdgraph_query": NerdGraphQueryHandler(client, config),
             "get_app_performance": AppPerformanceHandler(client, config),
             "get_app_errors": AppErrorsHandler(client, config),
             "get_incidents": IncidentsHandler(client, config),
             "get_infrastructure_hosts": InfrastructureHandler(client, config),
             "get_alert_violations": AlertViolationsHandler(client, config),
             "get_deployments": DeploymentsHandler(client, config),
+            "create_deployment": CreateDeploymentHandler(client, config),
             "get_alert_notifications": NotificationsHandler(client, config),
             "get_dashboards": GetDashboardsHandler(client, config),
             "create_dashboard": CreateDashboardHandler(client, config),
@@ -263,6 +306,10 @@ class ToolHandlers:
             access_error = self._validate_tool_access(name)
             if access_error:
                 return self._failure(f"Error: {access_error}")
+
+            invalid = argument_error(name, arguments)
+            if invalid:
+                return self._failure(f"Error: {invalid}")
 
             account_id, account_error = self._resolve_account_id(arguments, strategy.requires_account_id)
             if account_error:

@@ -356,6 +356,17 @@ class TestGetSyntheticResultsHandler:
         assert "1 failed" in text
         assert "Timeout" in text
 
+    async def test_cut_off_checks_without_a_duration(self, mock_client, config):
+        mock_client.entities.get_synthetic_results.return_value = {
+            "entity": {"name": "Browser Check", "monitorType": "BROWSER"},
+            "results": [{"result": "SUCCESS", "duration": None, "locationLabel": "London"}],
+            "truncated": True,
+        }
+        handler = GetSyntheticResultsHandler(mock_client, config)
+        text = (await handler.handle({"monitor_guid": "c3luTW9uaXRvcjE="}, "1234567"))[0].text
+        assert "more exist" in text
+        assert text.endswith("  PASS London")
+
     async def test_entity_not_found(self, mock_client, config):
         mock_client.entities.get_synthetic_results.return_value = {"entity": {}, "results": []}
         handler = GetSyntheticResultsHandler(mock_client, config)
