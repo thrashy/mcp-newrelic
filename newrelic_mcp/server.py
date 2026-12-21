@@ -23,6 +23,7 @@ from mcp.types import (
     TextResourceContents,
 )
 
+from . import __version__
 from .client import NewRelicClient
 from .config import NewRelicConfig
 from .handlers import ResourceHandlers
@@ -54,6 +55,7 @@ class NewRelicMCPServer:
 
         self.server: Server[Any] = Server(
             "newrelic-mcp",
+            version=__version__,
             on_list_resources=self.handle_list_resources,
             on_read_resource=self.handle_read_resource,
             on_list_tools=self.handle_list_tools,

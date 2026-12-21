@@ -8,6 +8,7 @@ from mcp.types import TextContent
 from ...client.base_client import NRQL_DEFAULT_TIMEOUT_SECONDS
 from ...types import ApiError, PaginatedResult
 from ...utils.alert_formatters import format_epoch_ms, format_number
+from ...utils.graphql_helpers import extract_nested_data, extract_nrql_results
 from ...validators import InputValidator
 from .base import ToolHandlerStrategy
 
@@ -19,9 +20,17 @@ class QueryNRQLHandler(ToolHandlerStrategy):
         query = InputValidator.validate_nrql_query(arguments["query"])
         timeout = InputValidator.validate_nrql_timeout(arguments.get("timeout", NRQL_DEFAULT_TIMEOUT_SECONDS))
         result = await self.client.query_nrql(account_id, query, timeout)
-        text = f"NRQL Query Results:\n```json\n{json.dumps(result, indent=2, default=str)}\n```"
-        nrql = (((result.get("data") or {}).get("actor") or {}).get("account") or {}).get("nrql") or {}
-        messages = (nrql.get("metadata") or {}).get("messages") or []
+        rows = extract_nrql_results(result)
+        if rows:
+            text = f"NRQL Query Results ({len(rows)} rows, one JSON object per line):\n" + "\n".join(
+                json.dumps(row, separators=(",", ":"), ensure_ascii=False) for row in rows
+            )
+        else:
+            text = (
+                "NRQL Query Results: 0 rows. If that is unexpected, check the attribute names with "
+                "SELECT keyset() FROM <event type>, or widen the time range."
+            )
+        messages = extract_nested_data(result, ["data", "actor", "account", "nrql", "metadata", "messages"])
         if messages:
             text += "\nNRDB messages:\n" + "\n".join(f"- {m}" for m in messages)
         return [TextContent(type="text", text=text)]
@@ -158,8 +167,8 @@ class InfrastructureHandler(ToolHandlerStrategy):
     def _format_host(host: dict[str, Any]) -> str:
         text = f"- **{host.get('hostname', 'Unknown')}**\n"
         for label, key in [("CPU", "cpu_percent"), ("Memory", "memory_percent"), ("Disk", "disk_percent")]:
-            value = host.get(key, "N/A")
-            if value != "N/A":
+            value = host.get(key)
+            if value is not None:
                 text += f"  {label}: {value:.1f}%\n"
         return text + "\n"
 
@@ -192,7 +201,7 @@ class NotificationsHandler(ToolHandlerStrategy):
             result,
             error_context="getting notifications",
             empty_message=f"No {kind}{scope} in the last {hours} hours.",
-            item_noun=f"{kind}{scope} (last {hours}h, newest first, up to 100)",
+            item_noun=f"{kind}{scope} (last {hours}h, newest first)",
             format_item=self._format_notification,
         )
 
@@ -245,3 +254,21 @@ class DeploymentsHandler(ToolHandlerStrategy):
         if description:
             text += f"  Description: {description}\n"
         return text + "\n"
+
+
+class CreateDeploymentHandler(ToolHandlerStrategy):
+    """Handler for recording a deployment"""
+
+    async def handle(self, arguments: dict[str, Any], _account_id: str) -> list[TextContent]:
+        guid = self._require_guid(arguments, "entity_guid")
+        version = arguments["version"]
+        details = {k: v for k, v in arguments.items() if k not in ("entity_guid", "version", "account_id")}
+        result = self._unwrap(
+            await self.client.monitoring.create_deployment(guid, version, **details), "creating deployment"
+        )
+        event = result.get("changeTrackingEvent") or {}
+        entity = (event.get("entity") or {}).get("name") or guid
+        text = f"Deployment of version '{version}' recorded on {entity}.\nChange ID: {event.get('changeTrackingId')}"
+        for message in result.get("messages") or []:
+            text += f"\nNote: {message}"
+        return self._create_success_response(text)

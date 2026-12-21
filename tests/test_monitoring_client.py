@@ -2,6 +2,8 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from newrelic_mcp.client.monitoring_client import MonitoringClient
 from newrelic_mcp.types import ApiError, PaginatedResult
 
@@ -173,16 +175,10 @@ class TestGetInfrastructureHosts:
         client = _make_client()
         client._base.query_nrql.return_value = _nrql_response([{"hostname": "host1", "cpu_percent": 55.0}])
         hosts = await client.get_infrastructure_hosts("1234567", 1)
-        assert len(hosts) == 1
-        assert hosts[0]["hostname"] == "host1"
+        assert hosts.items == [{"hostname": "host1", "cpu_percent": 55.0}]
+        assert hosts.truncated is False
 
-    async def test_fallback_on_error(self):
-        client = _make_client()
-        client._base.query_nrql = AsyncMock(side_effect=[ValueError("fail"), _nrql_response([{"hosts": ["h1"]}])])
-        hosts = await client.get_infrastructure_hosts("1234567", 1)
-        assert len(hosts) == 1
-
-    async def test_both_fail(self):
+    async def test_failure_is_an_error(self):
         client = _make_client()
         client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
         result = await client.get_infrastructure_hosts("1234567", 1)
@@ -212,13 +208,13 @@ class TestGetDeployments:
         client = _make_client()
         client._base.query_nrql.return_value = _nrql_response([{"appName": "MyApp", "revision": "abc123"}])
         deployments = await client.get_deployments("1234567", "MyApp", 168)
-        assert len(deployments) == 1
+        assert len(deployments.items) == 1
 
     async def test_without_app_name(self):
         client = _make_client()
         client._base.query_nrql.return_value = _nrql_response([])
         deployments = await client.get_deployments("1234567", None, 168)
-        assert deployments == []
+        assert deployments.items == []
 
     async def test_matches_change_tracking_entity_name(self):
         client = _make_client()
@@ -257,7 +253,7 @@ class TestGetNotifications:
         client = _make_client()
         client._base.query_nrql.return_value = _nrql_response([{"status": "FAIL"}])
         rows = await client.get_notifications("1234567", 24, "P1 APM", failed_only=True)
-        assert rows == [{"status": "FAIL"}]
+        assert rows.items == [{"status": "FAIL"}]
         nrql = client._base.query_nrql.await_args.args[1]
         assert "FROM NrAiNotification WHERE workflowName = 'P1 APM' AND status != 'SUCCESS' SINCE 24 hours ago" in nrql
 
@@ -265,3 +261,37 @@ class TestGetNotifications:
         client = _make_client()
         client._base.query_nrql = AsyncMock(side_effect=ValueError("fail"))
         assert isinstance(await client.get_notifications("1234567"), ApiError)
+
+
+class TestRowCaps:
+    @pytest.mark.parametrize(
+        "method,cap", [("get_deployments", 50), ("get_infrastructure_hosts", 50), ("get_notifications", 100)]
+    )
+    @pytest.mark.parametrize("extra", [0, 1])
+    async def test_only_reports_cut_off_when_rows_were_dropped(self, method, cap, extra):
+        client = _make_client()
+        client._base.query_nrql.return_value = _nrql_response([{"n": i} for i in range(cap + extra)])
+        result = await getattr(client, method)("1234567")
+        assert len(result.items) == cap
+        assert result.truncated is bool(extra)
+        assert client._base.query_nrql.await_args.args[1].endswith(f"LIMIT {cap + 1}")
+
+
+class TestCreateDeployment:
+    async def test_sends_only_the_fields_that_were_set(self):
+        client = _make_client()
+        client._base.execute_mutation = AsyncMock(return_value={"changeTrackingEvent": {"changeTrackingId": "ct-1"}})
+        await client.create_deployment("GUID1234567", "1.2.3", commit="abc", deployment_type="CANARY", user="ci")
+        mutation, variables, key, _ = client._base.execute_mutation.await_args.args
+        assert "changeTrackingCreateEvent" in mutation
+        assert key == "changeTrackingCreateEvent"
+        assert variables == {
+            "event": {
+                "entitySearch": {"query": "id = 'GUID1234567'"},
+                "categoryAndTypeData": {
+                    "kind": {"category": "DEPLOYMENT", "type": "CANARY"},
+                    "categoryFields": {"deployment": {"version": "1.2.3", "commit": "abc"}},
+                },
+                "user": "ci",
+            }
+        }

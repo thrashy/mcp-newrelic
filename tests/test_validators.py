@@ -14,10 +14,6 @@ class TestValidateNrqlQuery:
         with pytest.raises(ValidationError, match="empty"):
             InputValidator.validate_nrql_query("")
 
-    def test_rejects_non_select(self):
-        with pytest.raises(ValidationError, match="SELECT"):
-            InputValidator.validate_nrql_query("DROP TABLE foo")
-
     def test_rejects_too_long(self):
         with pytest.raises(ValidationError, match="long"):
             InputValidator.validate_nrql_query("SELECT " + "x" * 10000)
@@ -26,9 +22,8 @@ class TestValidateNrqlQuery:
         result = InputValidator.validate_nrql_query("FROM Transaction SELECT count(*)")
         assert result == "FROM Transaction SELECT count(*)"
 
-    def test_rejects_non_query_text(self):
-        with pytest.raises(ValidationError, match="must start with SELECT or FROM"):
-            InputValidator.validate_nrql_query("SHOW EVENT TYPES")
+    def test_accepts_show_event_types(self):
+        assert InputValidator.validate_nrql_query("SHOW EVENT TYPES") == "SHOW EVENT TYPES"
 
     def test_strips_whitespace(self):
         result = InputValidator.validate_nrql_query("  SELECT 1 FROM Transaction  ")

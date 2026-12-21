@@ -65,6 +65,12 @@ Example Usage:
         help="Allow destructive tools (update/delete/replace/suppress); requires --enable-writes",
     )
     parser.add_argument(
+        "--enable-nerdgraph",
+        action="store_true",
+        default=None,
+        help="Allow raw NerdGraph documents; mutations also need --enable-writes and --enable-destructive",
+    )
+    parser.add_argument(
         "--allow-account-override",
         action="store_true",
         default=None,

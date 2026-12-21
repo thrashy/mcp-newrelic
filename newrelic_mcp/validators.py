@@ -11,9 +11,6 @@ class ValidationError(Exception):
     """Custom exception for validation errors"""
 
 
-# NRQL is read-only (no DDL/DML), so validation is shape + length only.
-# Queries may start with either SELECT or FROM (both are valid NRQL forms).
-_NRQL_START_PATTERN = re.compile(r"^\s*(SELECT|FROM)\s+", re.IGNORECASE)
 _GUID_PATTERN = re.compile(r"^[A-Za-z0-9+/=]+$")
 
 
@@ -22,15 +19,12 @@ class InputValidator:
 
     @staticmethod
     def validate_nrql_query(query: str) -> str:
-        """Validate and sanitize NRQL query"""
+        """Check length only: NRQL is read-only, and NRDB reports syntax errors better than a prefix check can"""
         if not query:
             raise ValidationError("NRQL query cannot be empty")
 
         if len(query) > 10000:
             raise ValidationError("NRQL query too long (max 10,000 characters)")
-
-        if not _NRQL_START_PATTERN.match(query):
-            raise ValidationError("NRQL query must start with SELECT or FROM")
 
         return query.strip()
 

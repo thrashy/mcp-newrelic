@@ -89,7 +89,7 @@ class TestListAlertPoliciesHandler:
             items=[{"id": "1", "name": "P"}], truncated=True
         )
         result = await ListAlertPoliciesHandler(mock_client, config).handle({}, "1234567")
-        assert "stopped at the page limit; more exist" in result[0].text
+        assert "stopped at the limit; more exist" in result[0].text
 
     async def test_no_policies(self, mock_client, config):
         mock_client.alerts.get_alert_policies.return_value = PaginatedResult(items=[])
@@ -211,12 +211,12 @@ class TestListWorkflowsHandler:
         mock_client.alerts.get_workflows.return_value = PaginatedResult(
             items=[
                 {
-                    "name": "Policy 7579050: [Sonar API]",
+                    "name": "Policy 1111111: [Checkout API]",
                     "id": "wf1",
                     "workflowEnabled": True,
                     "issuesFilter": {
                         "predicates": [
-                            {"attribute": "labels.policyIds", "operator": "EXACTLY_MATCHES", "values": ["7579050"]}
+                            {"attribute": "labels.policyIds", "operator": "EXACTLY_MATCHES", "values": ["1111111"]}
                         ]
                     },
                     "mutingRulesHandling": "DONT_NOTIFY_FULLY_MUTED_ISSUES",
@@ -224,7 +224,7 @@ class TestListWorkflowsHandler:
                     "enrichmentsEnabled": False,
                     "destinationConfigurations": [
                         {
-                            "name": "amlg-sonar-prod-alerts",
+                            "name": "checkout-prod-alerts",
                             "type": "SLACK",
                             "notificationTriggers": ["ACTIVATED", "CLOSED"],
                         }
@@ -233,15 +233,15 @@ class TestListWorkflowsHandler:
             ]
         )
         handler = ListWorkflowsHandler(mock_client, config)
-        text = (await handler.handle({"name": "sonar"}, "1234567"))[0].text
-        mock_client.alerts.get_workflows.assert_called_once_with("1234567", name_like="sonar")
+        text = (await handler.handle({"name": "checkout"}, "1234567"))[0].text
+        mock_client.alerts.get_workflows.assert_called_once_with("1234567", name_like="checkout")
         assert "Found 1 workflows" in text
         assert "Enabled: True" in text
         assert "Muted issues: DONT_NOTIFY_FULLY_MUTED_ISSUES" in text
         assert "Enrichments disabled" in text
         assert "Destinations disabled" not in text
-        assert "labels.policyIds EXACTLY_MATCHES ['7579050']" in text
-        assert "amlg-sonar-prod-alerts (SLACK, on ACTIVATED/CLOSED)" in text
+        assert "labels.policyIds EXACTLY_MATCHES ['1111111']" in text
+        assert "checkout-prod-alerts (SLACK, on ACTIVATED/CLOSED)" in text
 
 
 class TestCreateWorkflowHandler:

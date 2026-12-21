@@ -8,6 +8,8 @@ def format_dashboard_list(
     search: str | None = None,
     guid: str | None = None,
     limit_display: int = 50,
+    *,
+    truncated: bool = False,
 ) -> str:
     """Format dashboard list for display with consistent styling"""
     if not dashboards:
@@ -22,8 +24,8 @@ def format_dashboard_list(
         dashboard_text = f"Found {len(dashboards)} dashboards matching '{search}':\n\n"
     else:
         dashboard_text = f"Found {len(dashboards)} dashboards:\n\n"
-        if len(dashboards) >= 200:
-            dashboard_text += "📄 **Note**: New Relic API caps results at 200 dashboards. Use the search parameter to find specific dashboards.\n\n"
+    if truncated:
+        dashboard_text += "**Note**: stopped at the limit; more exist. Use the search parameter to narrow results.\n\n"
 
     # Format dashboard list
     for dashboard in dashboards[:limit_display]:

@@ -11,7 +11,8 @@ A comprehensive Model Context Protocol (MCP) server for New Relic monitoring, ob
 ## Features
 
 ### Core Monitoring & Observability
-- **NRQL Query Execution**: Run custom New Relic Query Language queries
+- **NRQL Query Execution**: Run custom New Relic Query Language queries, returned as compact JSON rows
+- **Raw NerdGraph** (opt-in): Run any NerdGraph query or mutation that has no dedicated tool
 - **Application Performance**: Real-time performance metrics (response time, throughput)
 - **Error Monitoring**: Error rates, counts, and detailed error analysis
 - **Infrastructure Monitoring**: Host metrics, CPU, memory, disk usage
@@ -37,7 +38,7 @@ A comprehensive Model Context Protocol (MCP) server for New Relic monitoring, ob
 - **Workflows**: Connect alert policies to notification channels with filtering
 
 ### Deployment Tracking
-- **Deployment Markers**: Track deployment events and their impact
+- **Deployment Markers**: List deployments and record new ones through change tracking
 - **Release Correlation**: Correlate performance changes with deployments
 
 ## Installation
@@ -186,6 +187,7 @@ Docker setup below: the image has no secret-store client installed.
 The server is **read-only by default**. Write tools (create/update/delete) are blocked unless you
 opt in, and destructive tools (update/delete/replace, plus muting-rule creation) require a second
 opt-in on top of writes. Calls are also pinned to the configured account unless overrides are enabled.
+Arguments are checked against each tool's schema, and unknown or malformed ones are rejected by name.
 Tools these settings block are left out of the tool list, and every listed tool carries MCP
 `readOnlyHint`/`destructiveHint` annotations.
 
@@ -193,23 +195,29 @@ Tools these settings block are left out of the tool list, and every listed tool 
 | --- | --- | --- |
 | `NEW_RELIC_MCP_ENABLE_WRITES` | `--enable-writes` | Allow create/update/delete tools |
 | `NEW_RELIC_MCP_ENABLE_DESTRUCTIVE` | `--enable-destructive` | Allow destructive tools (also needs writes) |
+| `NEW_RELIC_MCP_ENABLE_NERDGRAPH` | `--enable-nerdgraph` | Allow `nerdgraph_query`; its mutations also need writes and destructive |
 | `NEW_RELIC_MCP_ALLOW_ACCOUNT_OVERRIDE` | `--allow-account-override` | Allow a call's `account_id` to differ from the configured account |
 | `NEW_RELIC_MCP_ALLOWED_TOOLS` | `--allowed-tools` | Comma-separated allowlist; only these tools are exposed |
 | `NEW_RELIC_MCP_DISABLED_TOOLS` | `--disabled-tools` | Comma-separated denylist |
+
+`nerdgraph_query` can name any account the API key can reach, and with writes and destructive enabled it can do
+anything the key can, including what a tool on the denylist does. Leave it off unless you need it.
 
 Enable writes only for trusted MCP clients. Booleans accept `true/false/1/0/yes/no/on/off`.
 
 ## Available Tools
 
 ### NRQL & Monitoring
-- **`query_nrql`**: Execute custom NRQL queries, with an NRDB `timeout` of 5-120 s (default 60)
+- **`query_nrql`**: Execute custom NRQL queries, with an NRDB `timeout` of 5-120 s (default 60). Returns one compact JSON object per row
+- **`nerdgraph_query`**: Run any NerdGraph document with optional variables. Off by default, see Safety Controls
 - **`get_app_performance`**: Application performance metrics (avg/p95 response time, throughput). Takes an APM `appName` or an OpenTelemetry `service.name`; OTel services are read from the unsampled `http.server.request.duration` metric
 - **`get_app_errors`**: Error metrics, counts, and error analysis. OTel services count 5xx or `error.type` requests
 - **`get_incidents`**: One row per incident opened or closed in the window, with condition, policy, muted state and close cause
 - **`get_infrastructure_hosts`**: Infrastructure host metrics (CPU, memory, disk)
 - **`get_alert_violations`**: The incidents from that window that are still open
 - **`get_alert_notifications`**: Workflow notification attempts and delivery failures (NrAiNotification)
-- **`get_deployments`**: Deployment markers and change tracking events
+- **`get_deployments`**: Deployment markers and change tracking events, saying when more than 50 exist
+- **`create_deployment`**: Record a deployment on an entity through change tracking
 
 ### Dashboard Management
 - **`get_dashboards`**: List and search dashboards with filtering
@@ -353,7 +361,7 @@ uv run pre-commit install
 
 # Run quality checks
 uv run ruff check .          # Linting
-uv run ruff format .         # Formatting  
+uv run ruff format .         # Formatting
 uv run mypy newrelic_mcp/    # Type checking
 uv run pylint newrelic_mcp/  # Additional analysis
 ```
@@ -384,7 +392,7 @@ For detailed development information, see [**DEVELOPMENT.md**](DEVELOPMENT.md).
 # 1. Create alert policy
 create_alert_policy(name="High CPU Usage Policy")
 
-# 2. Create NRQL condition  
+# 2. Create NRQL condition
 create_nrql_condition(
     policy_id="policy-id-from-step-1",
     name="High CPU Alert",
@@ -395,7 +403,7 @@ create_nrql_condition(
 # 3. Create notification destination
 create_notification_destination(
     name="Team Email",
-    type="EMAIL", 
+    type="EMAIL",
     properties={"email": "alerts@company.com"}
 )
 

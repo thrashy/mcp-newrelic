@@ -29,14 +29,14 @@ class TestEntitySearch:
             items=[{"guid": "g1", "name": "App1"}], total_count=1
         )
         entities = await client.entity_search("1234567", name="App1")
-        assert len(entities) == 1
-        assert entities[0]["name"] == "App1"
+        assert len(entities.items) == 1
+        assert entities.items[0]["name"] == "App1"
 
     async def test_with_type_and_domain(self):
         client = _make_client()
         client._base.paginate_graphql.return_value = PaginatedResult(items=[], total_count=0)
         entities = await client.entity_search("1234567", entity_type="APPLICATION", domain="APM")
-        assert entities == []
+        assert entities.items == []
 
     async def test_with_tags(self):
         client = _make_client()
@@ -44,7 +44,7 @@ class TestEntitySearch:
             items=[{"guid": "g1", "name": "Tagged"}], total_count=1
         )
         entities = await client.entity_search("1234567", tags=[{"key": "env", "value": "prod"}])
-        assert len(entities) == 1
+        assert len(entities.items) == 1
 
     async def test_scopes_query_to_account(self):
         client = _make_client()
@@ -331,6 +331,7 @@ class TestGetSyntheticResults:
         result = await client.get_synthetic_results("1234567", "m1-guid", 24)
         assert result["entity"]["name"] == "Health Check"
         assert len(result["results"]) == 1
+        assert result["truncated"] is False
 
     async def test_no_monitor_id(self):
         client = _make_client()
