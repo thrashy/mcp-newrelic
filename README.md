@@ -361,7 +361,7 @@ uv run pre-commit install
 
 # Run quality checks
 uv run ruff check .          # Linting
-uv run ruff format .         # Formatting  
+uv run ruff format .         # Formatting
 uv run mypy newrelic_mcp/    # Type checking
 uv run pylint newrelic_mcp/  # Additional analysis
 ```
@@ -392,7 +392,7 @@ For detailed development information, see [**DEVELOPMENT.md**](DEVELOPMENT.md).
 # 1. Create alert policy
 create_alert_policy(name="High CPU Usage Policy")
 
-# 2. Create NRQL condition  
+# 2. Create NRQL condition
 create_nrql_condition(
     policy_id="policy-id-from-step-1",
     name="High CPU Alert",
@@ -403,7 +403,7 @@ create_nrql_condition(
 # 3. Create notification destination
 create_notification_destination(
     name="Team Email",
-    type="EMAIL", 
+    type="EMAIL",
     properties={"email": "alerts@company.com"}
 )
 

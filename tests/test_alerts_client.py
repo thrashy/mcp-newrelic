@@ -161,8 +161,8 @@ class TestGetWorkflows:
     async def test_name_filter_is_sent_to_nerdgraph(self):
         client = _make_client()
         client._base.paginate_graphql.return_value = PaginatedResult(items=[])
-        await client.get_workflows("1234567", name_like="sonar")
-        assert client._base.paginate_graphql.call_args.args[1]["filters"] == {"nameLike": "sonar"}
+        await client.get_workflows("1234567", name_like="checkout")
+        assert client._base.paginate_graphql.call_args.args[1]["filters"] == {"nameLike": "checkout"}
 
     async def test_create_sends_muting_rules_handling(self):
         client = _make_client()

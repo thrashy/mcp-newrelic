@@ -138,7 +138,7 @@ and Log); each query's aliased values become tiles in order.
 Note: logarithmic scale is not supported by New Relic for line/area charts.
 
 **Choosing `widget_type`:** `bar` draws one horizontal bar per FACET value, or one per selected value when there
-is no FACET (e.g. `SELECT ... AS 'Sonar', ... AS 'CAN'`), sorted by size. It ignores TIMESERIES (a timeseries query
+is no FACET (e.g. `SELECT ... AS 'Checkout', ... AS 'Search'`), sorted by size. It ignores TIMESERIES (a timeseries query
 renders as one bar); for values over time use `stacked-bar` (columns per time bucket) or `line`/`area`.
 Other types: `billboard`, `table`, `pie`, `histogram`, `heatmap`, `bullet`, `funnel`, `json`, and `markdown`
 (text only: pass `text`, no query)."""

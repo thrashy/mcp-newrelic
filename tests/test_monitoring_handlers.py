@@ -252,7 +252,7 @@ class TestNotificationsHandler:
             {
                 "issueName": "P99 latency",
                 "status": "FAIL",
-                "destinationName": "BigPanda",
+                "destinationName": "Ops Webhook",
                 "destinationType": "WEBHOOK",
                 "workflowName": "P1 APM",
                 "trigger": "INCIDENT_CLOSED",
@@ -261,7 +261,7 @@ class TestNotificationsHandler:
         text = (await NotificationsHandler(mock_client, config).handle({"failed_only": True}, "1"))[0].text
         mock_client.monitoring.get_notifications.assert_called_once_with("1", 24, None, True)
         assert "Found 1 failed notifications" in text
-        assert "FAIL via BigPanda (WEBHOOK), workflow P1 APM, trigger INCIDENT_CLOSED" in text
+        assert "FAIL via Ops Webhook (WEBHOOK), workflow P1 APM, trigger INCIDENT_CLOSED" in text
 
 
 class TestIncidentFormatting:
@@ -272,7 +272,7 @@ class TestIncidentFormatting:
                     "incidentId": "abc",
                     "state": "close",
                     "conditionName": "Throughput Drop",
-                    "conditionId": 59552212.0,
+                    "conditionId": 7654321.0,
                     "durationSeconds": 60.0,
                     "openTime": 1796809740000.0,
                     "lastSeen": 1796810317962.0,
@@ -281,7 +281,7 @@ class TestIncidentFormatting:
             total_count=2,
         )
         text = (await IncidentsHandler(mock_client, config).handle({"hours": 24}, "1"))[0].text
-        assert "Throughput Drop (59552212)" in text
+        assert "Throughput Drop (7654321)" in text
         assert "after 60s" in text
         assert "Opened: 2026-12-09 09:49:00 UTC" in text
         assert "Found 1" not in text
